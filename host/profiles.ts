@@ -42,6 +42,10 @@ export type Slot = {
   action: string;
   /** The plugin the profile says the action belongs to (some profiles name the action here instead). */
   plugin?: string;
+  /** What the profile calls that plugin: the only name a plugin with an encrypted manifest has. */
+  pluginName?: string;
+  /** The version of that plugin the profile was saved with: all a plugin with an encrypted manifest tells. */
+  pluginVersion?: string;
   name?: string;
   settings: JsonObject;
   state: number;
@@ -208,7 +212,10 @@ export function parseAction(value: unknown, controller: Controller, column: numb
   if (!isObject(value)) return undefined;
   const action = stringField(value, "UUID");
   if (!action) return undefined;
-  const plugin = stringField(objectField(value, "Plugin") ?? {}, "UUID");
+  const owner = objectField(value, "Plugin") ?? {};
+  const plugin = stringField(owner, "UUID");
+  const pluginName = stringField(owner, "Name");
+  const pluginVersion = stringField(owner, "Version");
   // Stream Deck keeps names as typed ("World Clock "): trimmed, for the skins and the log.
   const name = stringField(value, "Name")?.trim();
   const states = Array.isArray(value.States) ? value.States.map((state) => parseStateStyle(isObject(state) ? state : {}, image)) : [];
@@ -218,6 +225,8 @@ export function parseAction(value: unknown, controller: Controller, column: numb
     row,
     action,
     ...(plugin ? { plugin } : {}),
+    ...(pluginName ? { pluginName } : {}),
+    ...(pluginVersion ? { pluginVersion } : {}),
     ...(name ? { name } : {}),
     settings: objectField(value, "Settings") ?? {},
     state: Math.max(0, Math.min(Math.trunc(numberField(value, "State") ?? 0), Math.max(states.length - 1, 0))),

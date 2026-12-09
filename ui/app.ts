@@ -528,9 +528,9 @@ function renderPuck(): void {
   drawTitle(puckImage, key?.title);
 }
 
-/** A dial's name on its control: what turning it does, else what pressing it does. */
+/** A dial's name on its control: what turning it does, else what pressing it does, else its action's name. */
 function dialName(dial: DialView, index: number): string {
-  return dial.trigger.rotate ?? dial.trigger.push ?? `Dial ${index + 1}`;
+  return dial.trigger.rotate ?? dial.trigger.push ?? dial.name ?? `Dial ${index + 1}`;
 }
 
 /** What a dial does, for its control's tooltip: turn, press, tap. */

@@ -6,7 +6,7 @@
 
 import { AttentionBoard, boardItems, readSources } from "deck-attention";
 import { execFile } from "node:child_process";
-import { watch } from "node:fs";
+import { realpathSync, watch } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,8 +14,8 @@ import { Deck } from "./deck.ts";
 import { canonicalJson, isObject, objectField, parseJson, stringField } from "./guards.ts";
 import { Pairing } from "./pairing.ts";
 import { macExecutor } from "./builtins.ts";
-import { BUILTINS_DIR, discoverPlugins, PLUGINS_DIR } from "./plugins.ts";
-import { offeredProfiles, profileChoices, PROFILES_DIR, readStreamDeckProfiles, shownProfiles } from "./profiles.ts";
+import { BUILTINS_DIR, discoverPlugins, PLUGINS_DIR, type Plugin } from "./plugins.ts";
+import { offeredProfiles, profileChoices, PROFILES_DIR, readStreamDeckProfiles, shownProfiles, type Profile } from "./profiles.ts";
 import { DEFAULT_PORT, PanelServer, tailscaleAddresses } from "./server.ts";
 import { chooseProfiles, chosenProfiles, Store } from "./store.ts";
 
@@ -23,19 +23,20 @@ import { chooseProfiles, chosenProfiles, Store } from "./store.ts";
 const HANDOVER_MS = 2000;
 /** Plugins keep running this long after the last paired Mac's panel leaves, so a network blip doesn't restart them. */
 const LINGER_MS = 60_000;
-/** The Stream Deck app saves a profile as several files: read them again once it has finished. */
-const PROFILES_SETTLE_MS = 500;
+/** The Stream Deck app writes a profile, or installs a plugin, as several files: read them again once it has finished. */
+const SETTLE_MS = 500;
 const TAILSCALE_CLIS = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"];
 
 const log = (line: string) => process.stderr.write(`${new Date().toISOString()} ${line}\n`);
 const say = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 const store = new Store();
-const plugins = discoverPlugins(process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR);
+const pluginsDir = process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR;
 const profilesDir = process.env.POCKET_DECK_PROFILES_DIR ?? PROFILES_DIR;
+const plugins = discoverPlugins(pluginsDir);
 /** The profiles offered: the user's own, and those plugins ship that the user has no copy of. */
-const offerProfiles = () => offeredProfiles(readStreamDeckProfiles(profilesDir), plugins.flatMap((plugin) => plugin.profiles));
-const offered = offerProfiles();
+const offerProfiles = (installed: Plugin[]) => offeredProfiles(readStreamDeckProfiles(profilesDir), installed.flatMap((plugin) => plugin.profiles));
+const offered = offerProfiles(plugins);
 const shown = shownProfiles(offered, chosenProfiles());
 const deck = new Deck({ profiles: shown, plugins, builtins: discoverPlugins(process.env.POCKET_DECK_BUILTINS_DIR ?? BUILTINS_DIR) }, store, {
   nodePath: process.execPath,
@@ -64,32 +65,64 @@ await server.start();
 say({ type: "ready", socket: `ws://127.0.0.1:${server.port}/ui`, port: server.port });
 say({ type: "profiles", profiles: profileChoices(offered, shown) });
 
-// ---- Profiles edited in the Stream Deck app: shown as they are now, a moment after it saves them
+// ---- Profiles edited, and plugins installed, updated or removed, in the Stream Deck app: shown as they are now,
+// a moment after it has finished writing them
 
-let profilesRead = canonicalJson(shown);
-let profilesSettle: NodeJS.Timeout | undefined;
-function readProfilesAgain(): void {
+/** What was read last: a write that changes nothing here (the page a profile shows on the deck) is let be. */
+const readOf = (profiles: Profile[], installed: Plugin[]) => canonicalJson([profiles, installed.map((plugin) => [plugin.uuid, plugin.stamp])]);
+let lastRead = readOf(shown, plugins);
+let settle: NodeJS.Timeout | undefined;
+function readAgain(): void {
   try {
-    const offeredNow = offerProfiles();
+    const pluginsNow = discoverPlugins(pluginsDir);
+    watchLinked(pluginsNow);
+    const offeredNow = offerProfiles(pluginsNow);
     const shownNow = shownProfiles(offeredNow, chosenProfiles());
-    const read = canonicalJson(shownNow);
-    if (read === profilesRead) return;
-    profilesRead = read;
-    deck.reload(shownNow);
+    const read = readOf(shownNow, pluginsNow);
+    if (read === lastRead) return;
+    lastRead = read;
+    deck.reload(shownNow, pluginsNow);
     say({ type: "profiles", profiles: profileChoices(offeredNow, shownNow) });
   } catch (error) {
-    // Most likely caught mid-save: the next change reads them again.
-    log(`Couldn't read the changed profiles: ${error instanceof Error ? error.message : String(error)}`);
+    // Most likely caught mid-write: the next change reads them again.
+    log(`Couldn't read the changed profiles and plugins: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
-try {
-  watch(profilesDir, { recursive: true }, () => {
-    clearTimeout(profilesSettle);
-    profilesSettle = setTimeout(readProfilesAgain, PROFILES_SETTLE_MS);
-  }).on("error", (error) => log(`Stopped watching the profiles for changes: ${error.message}`));
-} catch (error) {
-  log(`Can't watch ${profilesDir} for profile changes: ${error instanceof Error ? error.message : String(error)}`);
+function watchFor(dir: string, what: string, relevant: (file: string) => boolean): void {
+  try {
+    watch(dir, { recursive: true }, (_event, file) => {
+      if (file !== null && !relevant(file)) return;
+      clearTimeout(settle);
+      settle = setTimeout(readAgain, SETTLE_MS);
+    }).on("error", (error) => log(`Stopped watching the ${what} for changes: ${error.message}`));
+  } catch (error) {
+    log(`Can't watch ${dir} for changes to the ${what}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
+watchFor(profilesDir, "profiles", () => true);
+// A plugin's folder coming, going or replaced, its manifest changed, or its code rebuilt (where plugins keep it);
+// not what plugins write as they run (logs).
+const PLUGIN_FILES = "(manifest\\.json|bin/plugin\\.js|plugin\\.js|[^/]+\\.html|plugin/[^/]+\\.html)";
+const inPlugins = new RegExp(`^[^/]+/${PLUGIN_FILES}$`);
+const inPlugin = new RegExp(`^${PLUGIN_FILES}$`);
+watchFor(pluginsDir, "plugins", (file) => !file.includes("/") || inPlugins.test(file));
+// A plugin linked in from where it's developed (Rex Deck, Print Deck) is rebuilt there, which the watch above
+// doesn't see through the link.
+const linked = new Set<string>();
+function watchLinked(installed: Plugin[]): void {
+  for (const plugin of installed) {
+    let real: string;
+    try {
+      real = realpathSync(plugin.dir);
+    } catch {
+      continue;
+    }
+    if (real === plugin.dir || linked.has(real)) continue;
+    linked.add(real);
+    watchFor(real, `${plugin.name} plugin`, (file) => inPlugin.test(file));
+  }
+}
+watchLinked(plugins);
 
 // ---- When the plugins run
 

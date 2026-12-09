@@ -41,7 +41,7 @@ import {
   type Snapshot,
   type Trigger
 } from "./messages.ts";
-import type { ActionInfo, Plugin } from "./plugins.ts";
+import { sealedImage, sealedLayout, type ActionInfo, type Plugin } from "./plugins.ts";
 import { parseAction, type Controller, type Profile, type Slot, type StateStyle } from "./profiles.ts";
 import type { ActionOrigin, Store } from "./store.ts";
 
@@ -138,6 +138,7 @@ export class Deck {
   /** Each action's plugin and manifest entry, installed or built in, by action UUID. */
   private readonly owners = new Map<string, { plugin: Plugin; action: ActionInfo }>();
   private readonly installed = new Map<string, Plugin>();
+  private readonly builtins: Plugin[];
   /** What Pocket Deck can't run, as logged: once each, however often the profiles are read again. */
   private readonly cannotLogged = new Set<string>();
   private server: WebSocketServer | undefined;
@@ -157,10 +158,8 @@ export class Deck {
   constructor(library: Library, store: Store, options: Options) {
     this.store = store;
     this.options = options;
-    for (const plugin of [...library.builtins, ...library.plugins]) {
-      for (const action of plugin.actions.values()) this.owners.set(action.uuid, { plugin, action });
-    }
-    for (const plugin of library.plugins) this.installed.set(plugin.uuid, plugin);
+    this.builtins = library.builtins;
+    this.usePlugins(library.plugins);
     this.arrange(library.profiles, new Map());
     this.current = this.shown.find((profile) => profile.id === store.profile) ?? this.shown[0] ?? null;
     // Known from the start, so a deep link that launched the app waits for its plugin.
@@ -178,32 +177,79 @@ export class Deck {
   }
 
   /**
-   * Shows `profiles` as they are now, after the user edited them in the Stream Deck app. An action left as it was
-   * carries on untouched; an edited, added or removed one disappears and appears for its plugin, as on the deck;
-   * plugins no shown profile uses any more stop, and newly used ones start.
+   * Shows `profiles` as they are now, after the user edited them in the Stream Deck app, with `plugins` as they're
+   * installed now when they changed too. An action left as it was carries on untouched; an edited, added or removed
+   * one disappears and appears for its plugin, as on the deck; plugins no shown profile uses any more stop, newly
+   * used ones start, and updated ones start again with their new code.
    */
-  reload(profiles: Profile[]): void {
+  reload(profiles: Profile[], plugins?: Plugin[]): void {
     const viewBefore = new Set(this.onView());
     const before = new Map(this.instances.filter((instance) => !instance.parent).map((instance) => [instance.context, instance]));
-    const hostedBefore = new Set(this.hostedPlugins);
+    const hostedBefore = new Map(this.hostedPlugins.map((plugin) => [plugin.uuid, plugin]));
+    // A plugin that didn't change stays the same object, so its actions are seen not to have changed.
+    if (plugins) {
+      this.usePlugins(
+        plugins.map((plugin) => {
+          const old = this.installed.get(plugin.uuid);
+          return old && old.stamp === plugin.stamp && old.dir === plugin.dir ? old : plugin;
+        })
+      );
+    }
     this.arrange(profiles, before);
     const byId = (profile: Profile | null) => (profile ? profiles.find((candidate) => candidate.id === profile.id) : undefined);
     this.current = byId(this.current) ?? profiles[0] ?? null;
     this.previous = byId(this.previous) ?? null;
     const viewNow = new Set(this.onView());
+    // An updated plugin is about to start again: its new code hears of its actions when it connects, not the old.
+    const updated = new Set(this.hostedPlugins.filter((plugin) => hostedBefore.has(plugin.uuid) && hostedBefore.get(plugin.uuid) !== plugin).map((plugin) => plugin.uuid));
+    const told = (instance: Instance) => instance.runs && !(instance.plugin && updated.has(instance.plugin.uuid));
     if (this.active) {
-      for (const instance of viewBefore) if (!viewNow.has(instance) && instance.runs) this.sendAction(instance, "willDisappear", this.payload(instance));
-      for (const instance of viewNow) if (!viewBefore.has(instance) && instance.runs) this.sendAction(instance, "willAppear", this.payload(instance));
+      for (const instance of viewBefore) if (!viewNow.has(instance) && told(instance)) this.sendAction(instance, "willDisappear", this.payload(instance));
+      for (const instance of viewNow) if (!viewBefore.has(instance) && told(instance)) this.sendAction(instance, "willAppear", this.payload(instance));
     }
+    const hostedNow = new Set(this.hostedPlugins.map((plugin) => plugin.uuid));
+    for (const uuid of hostedBefore.keys()) if (!hostedNow.has(uuid)) void this.halt(uuid);
     for (const plugin of this.hostedPlugins) {
-      if (hostedBefore.has(plugin)) continue;
+      const was = hostedBefore.get(plugin.uuid);
+      if (was === plugin) continue;
       if (!this.running.has(plugin.uuid)) this.running.set(plugin.uuid, { plugin, runtimeId: "", stopping: true, pending: [] });
-      if (this.active) this.launch(plugin);
+      if (!this.active) continue;
+      if (!was) this.launch(plugin);
+      // Updated: the old code stops before the new starts, never both at once.
+      else void this.halt(plugin.uuid).then(() => this.active && this.hostedPlugins.includes(plugin) && this.launch(plugin));
     }
-    for (const plugin of hostedBefore) if (!this.hostedPlugins.includes(plugin)) void this.halt(plugin.uuid);
     this.options.log(`Profiles changed: showing ${profiles.map((profile) => profile.name).join(", ") || "no profiles"}`);
     this.readVolumes();
     this.emitSnapshot();
+  }
+
+  /** The installed plugins, and so who owns which action. */
+  private usePlugins(plugins: Plugin[]): void {
+    this.installed.clear();
+    this.owners.clear();
+    for (const plugin of plugins) this.installed.set(plugin.uuid, plugin);
+    for (const plugin of [...this.builtins, ...plugins]) {
+      for (const action of plugin.actions.values()) this.owners.set(action.uuid, { plugin, action });
+    }
+  }
+
+  /**
+   * Whose action a slot holds and what it is: its plugin's manifest says, else, for a plugin whose manifest is
+   * encrypted, the profile does (it names the plugin, the action and their names). Such an action changes its own
+   * states, as Pocket Deck can't know whether its manifest leaves them to the deck.
+   */
+  private ownerOf(slot: Slot): { plugin: Plugin; action: ActionInfo } | undefined {
+    const known = this.owners.get(slot.action);
+    if (known) return known;
+    const plugin = slot.plugin ? this.installed.get(slot.plugin) : undefined;
+    if (!plugin?.sealed) return undefined;
+    if (plugin.name === plugin.uuid && slot.pluginName) plugin.name = slot.pluginName;
+    if (plugin.version === "0.0.0.0" && slot.pluginVersion) plugin.version = slot.pluginVersion;
+    const layout = slot.controller === "Encoder" ? sealedLayout(plugin, slot.action) : undefined;
+    return {
+      plugin,
+      action: { uuid: slot.action, name: slot.name ?? slot.action, trigger: {}, states: [], disableAutomaticStates: true, ...(layout ? { layout } : {}) }
+    };
   }
 
   /**
@@ -254,13 +300,13 @@ export class Deck {
 
     const place = (profile: Profile, page: number, slot: Slot, key: string, parent?: Instance): Instance => {
       const context = contextOf(key);
+      const owner = this.ownerOf(slot);
+      const plugin = owner?.plugin ?? (slot.plugin ? this.installed.get(slot.plugin) : undefined);
       const old = parent ? undefined : before.get(context);
-      if (old && canonicalJson(old.slot) === canonicalJson(slot)) {
+      if (old && old.plugin === plugin && canonicalJson(old.slot) === canonicalJson(slot)) {
         keep(old, profile, page);
         return old;
       }
-      const owner = this.owners.get(slot.action);
-      const plugin = owner?.plugin ?? (slot.plugin ? this.installed.get(slot.plugin) : undefined);
       const builtin = isBuiltin(slot.action);
       const runs =
         !builtin && owner !== undefined && (plugin?.kind === "node" || plugin?.kind === "native" || (plugin?.kind === "html" && this.options.web !== undefined));
@@ -532,6 +578,8 @@ export class Deck {
 
   private launch(plugin: Plugin): void {
     const run = this.running.get(plugin.uuid) ?? { plugin, runtimeId: "", stopping: false, pending: [] };
+    // An updated plugin keeps its place, with its new code and manifest.
+    run.plugin = plugin;
     this.running.set(plugin.uuid, run);
     clearTimeout(run.restart);
     // Still stopping from before: start again once it's gone, never two at once.
@@ -937,7 +985,10 @@ export class Deck {
     };
   }
 
-  /** The image for the current state: the plugin's, the profile's, the action's state image, then its icon. */
+  /**
+   * The image for the current state: the plugin's, the profile's, the action's state image, then its icon; for an
+   * action of a plugin whose manifest is encrypted, a picture of it found where plugins keep them.
+   */
   private image(instance: Instance): string | undefined {
     const state = instance.state;
     const builtinIcon =
@@ -947,7 +998,8 @@ export class Deck {
       imageData(instance.slot.states[state]?.image) ??
       imageData(builtinIcon) ??
       imageData(instance.action?.states[state]?.image) ??
-      imageData(instance.action?.icon)
+      imageData(instance.action?.icon) ??
+      (instance.plugin?.sealed ? imageData(sealedImage(instance.plugin, instance.slot.action, state)) : undefined)
     );
   }
 
@@ -1014,12 +1066,14 @@ export class Deck {
         return instance.items[item.key] ? restyle(filled, instance.items[item.key], dir) : filled;
       });
     }
+    const name = instance.action?.name ?? instance.slot.name;
     return {
       trigger: instance.trigger,
       present: true,
       ...(instance.canvas ? { canvas: instance.canvas } : {}),
       ...(instance.dialGlance ? { glance: instance.dialGlance } : {}),
-      feedback
+      feedback,
+      ...(name ? { name } : {})
     };
   }
 

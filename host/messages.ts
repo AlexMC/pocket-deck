@@ -87,7 +87,8 @@ export type DialFeedback = {
   /** The items of a plugin's own layout, drawn where it places them instead of in a built-in layout. */
   items?: LayoutItem[];
 };
-export type DialView = { canvas?: string; trigger: Trigger; present: boolean; glance?: DialGlance; feedback?: DialFeedback };
+/** `name`: the action's name in the profile ("World Clock"), for a dial whose plugin doesn't describe it. */
+export type DialView = { canvas?: string; trigger: Trigger; present: boolean; glance?: DialGlance; feedback?: DialFeedback; name?: string };
 
 export type ProfileView = {
   id: string;

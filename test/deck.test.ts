@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Executor, SystemCommand } from "../host/builtins.ts";
 import { contextOf, Deck, type Library, type WebPluginStart } from "../host/deck.ts";
 import { isObject, parseJson, type JsonObject } from "../host/guards.ts";
@@ -44,14 +44,17 @@ let store: Store;
 let library: Library;
 
 /** Keyed by "column,row", or by any name with the position in `at` (a key and a dial can share a position). */
-type Placed = { controller: string; uuid: string; at?: string; settings?: object; states?: object[] };
+type Placed = { controller: string; uuid: string; at?: string; settings?: object; states?: object[]; plugin?: { UUID: string; Name: string } };
 const controllers = (actions: Record<string, Placed>) =>
   ["Keypad", "Encoder"].map((type) => ({
     Type: type,
     Actions: Object.fromEntries(
       Object.entries(actions)
         .filter(([, action]) => action.controller === type)
-        .map(([position, action]) => [action.at ?? position, { UUID: action.uuid, Settings: action.settings ?? {}, States: action.states ?? [{}], State: 0 }])
+        .map(([position, action]) => [
+          action.at ?? position,
+          { UUID: action.uuid, Settings: action.settings ?? {}, States: action.states ?? [{}], State: 0, ...(action.plugin ? { Plugin: action.plugin } : {}) }
+        ])
     )
   }));
 
@@ -616,6 +619,47 @@ test("gives a plugin the Stream Deck app's global settings, and its own while th
   delete streamDeckGlobals[UUID];
   await five.close();
   fiveStore.flush();
+});
+
+test("runs a plugin whose manifest is encrypted, and starts it again when it's updated", TIMEOUT, async () => {
+  const SIX = "66666666-6666-4666-8666-666666666666";
+  const PAGE = "eeeeeeee-0000-4000-8000-000000000001";
+  const pluginsDir = join(root, "plugins-six");
+  const profilesDir = join(root, "profiles-six");
+  const dir = join(pluginsDir, "sealed.plugin.sdPlugin");
+  // As the Marketplace ships them: a manifest only the Stream Deck app can read, and plain code where the SDK puts it.
+  mkdirSync(join(dir, "bin"), { recursive: true });
+  const seal = (version: string) => writeFileSync(join(dir, "manifest.json"), Buffer.concat([Buffer.from("ELGATO\x01\x00"), Buffer.from(version)]));
+  seal("one");
+  writeFileSync(join(dir, "bin/package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(join(dir, "bin/plugin.js"), `import ${JSON.stringify(pathToFileURL(FIXTURE).href)};\n`);
+  // The profile names the action's plugin: all Pocket Deck has to go on.
+  const action: Placed = { controller: "Keypad", uuid: "sealed.plugin.show", settings: { name: "sealed" }, plugin: { UUID: "sealed.plugin", Name: "Sealed" } };
+  writeStreamDeckProfile(SIX, "Six+", [{ id: PAGE, actions: { "0,0": action } }], "20GBD9901", profilesDir);
+  const read = () => shownProfiles(offeredProfiles(readStreamDeckProfiles(profilesDir), []), [`sd:${SIX}`]);
+  const sixStore = new Store(join(root, "state-six"));
+  const six = new Deck({ profiles: read(), plugins: discoverPlugins(pluginsDir), builtins: [] }, sixStore, {
+    nodePath: process.execPath,
+    executor,
+    log: (line) => {
+      lines.push(line);
+      changed();
+    }
+  });
+  await six.listen();
+  six.setActive(true);
+  const at = contextOf(`sd:${SIX}|${PAGE}|Keypad|0,0`);
+  const appeared = () => messages("willAppear", "sealed.plugin").filter((message) => message.context === at).length;
+  const launched = () => lines.filter((line) => line === "Launched Sealed").length;
+  await until(() => appeared() === 1, "the action reaching its plugin");
+  assert.equal(launched(), 1, "the plugin is named as the profile names it");
+
+  // Updated: another manifest. Its old code stops, and the new code starts and hears of its action.
+  seal("two");
+  six.reload(read(), discoverPlugins(pluginsDir));
+  await until(() => launched() === 2 && appeared() === 2, "the updated plugin started again");
+  await six.close();
+  sixStore.flush();
 });
 
 test("runs an HTML plugin in the app's web view, and starts its page again when it drops", TIMEOUT, async () => {

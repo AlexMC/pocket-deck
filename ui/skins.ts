@@ -292,7 +292,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     const row = el("div", className);
     (snapshot?.dials ?? []).forEach((dial: DialView, index) => {
       if (!dial.present) return;
-      const name = dial.trigger.rotate ?? dial.trigger.push ?? `Dial ${index + 1}`;
+      const name = dial.trigger.rotate ?? dial.trigger.push ?? dial.name ?? `Dial ${index + 1}`;
       const chip = el("button", "chip");
       chip.dataset.dial = String(index);
       chip.title = [dial.trigger.rotate && `‹ ›, scroll or drag sideways: ${dial.trigger.rotate}`, dial.trigger.push && `Click: ${dial.trigger.push}`].filter(Boolean).join(" · ");

@@ -31,16 +31,32 @@ export function dataUrl(bytes: Buffer, name: string): string | undefined {
 }
 
 /**
- * A plugin's data URL as one a browser can draw. Plugins written for Stream Deck may send an SVG raw
- * (`data:image/svg+xml,<svg…>`), which Stream Deck reads leniently; a browser takes a `#` in it (a colour) for the
- * end of the URL, and text after the closing tag (World Clock leaves a `;`) for no SVG at all. Anything else is
- * left as it is.
+ * A plugin's SVG data URL as one a browser can draw. Plugins written for Stream Deck send SVGs that Stream Deck
+ * reads leniently and a browser refuses: one raw in the URL (`data:image/svg+xml,<svg…>`), where a `#` (a colour)
+ * ends the URL; text after the closing tag (World Clock leaves a `;`); and a root `<svg>` without its namespace
+ * (Weather's), which a browser takes for no SVG at all. Anything else is left as it is.
  */
 export function drawable(url: string): string {
-  const match = /^data:image\/svg\+xml(?:;charset=[^,;]*)?,([\s\S]*)$/i.exec(url);
-  const svg = match?.[1];
-  if (!svg || !svg.trimStart().startsWith("<")) return url;
-  return `data:image/svg+xml,${encodeURIComponent(svg.slice(0, svg.lastIndexOf(">") + 1))}`;
+  const match = /^data:image\/svg\+xml(?:;charset=[^,;]*)?(;base64)?,([\s\S]*)$/i.exec(url);
+  if (!match) return url;
+  const [, base64, body = ""] = match;
+  const raw = !base64 && body.trimStart().startsWith("<");
+  let svg: string;
+  try {
+    svg = base64 ? Buffer.from(body, "base64").toString("utf8") : raw ? body : decodeURIComponent(body);
+  } catch {
+    return url;
+  }
+  const fixed = standalone(svg);
+  return fixed === svg && !raw ? url : `data:image/svg+xml,${encodeURIComponent(fixed)}`;
+}
+
+/** An SVG as a document of its own: nothing after its closing tag, and the namespaces its root and links need. */
+function standalone(svg: string): string {
+  let fixed = svg.slice(0, svg.lastIndexOf(">") + 1);
+  fixed = fixed.replace(/<svg\b(?![^>]*\bxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  if (/\bxlink:/.test(fixed) && !/\bxmlns:xlink=/.test(fixed)) fixed = fixed.replace(/<svg\b/, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+  return fixed;
 }
 
 /** An image reference (a data URL, or a file path) as a data URL. */
