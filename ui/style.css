@@ -1,0 +1,179 @@
+/*
+ * The panel fills the window exactly; the window is transparent glass, so its rounded corners show.
+ * Sizes are CSS pixels at full scale; the whole panel is scaled with a transform (--scale), so text shrinks
+ * with everything else (page zoom would stop text at WebKit's minimum font size).
+ */
+:root {
+  --key: 108px;
+  --gap: 10px;
+  /* The strip and the dial controls are exactly as wide as the four keys. */
+  --deck-w: calc(var(--key) * 4 + var(--gap) * 3);
+  --strip-h: calc(var(--deck-w) / 8);
+  --pad: 7px;
+  --radius: 16px;
+  --yellow: #f9e2af;
+  --text: #cdd6f4;
+  --muted: #7f849c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; overflow: hidden; }
+body {
+  font: 13px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif;
+  color: #e6e6ee;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+/* Dial names use the body's system font: narrower than monospace, and the same bold sans as the LCDs. */
+.tabs button, .sizes button, .toast { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+.panel {
+  position: absolute; left: 0; top: 0;
+  width: calc(var(--deck-w) + var(--pad) * 2);
+  padding: var(--pad);
+  /* A tint over the app's native glass; --tint comes from the Glass setting. */
+  background: linear-gradient(180deg, rgba(26, 26, 33, var(--tint, .96)) 0%, rgba(15, 15, 20, var(--tint, .96)) 100%);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .1) inset;
+  overflow: hidden;
+  transform: scale(var(--scale, .75));
+  transform-origin: 0 0;
+}
+.panel[data-size="puck"] { width: auto; padding: 0; }
+
+/* ---- Title bar: profile tabs, sizes, settings. Hidden until the pointer nears the top edge. */
+.chrome {
+  position: absolute; left: 0; right: 0; top: 0; z-index: 5; height: 30px; padding: 0 8px;
+  display: flex; align-items: center; gap: 8px;
+  background: rgba(12, 12, 16, .86); backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+  opacity: 0; visibility: hidden; transition: opacity .15s, visibility .15s;
+}
+.panel.chrome-shown .chrome { opacity: 1; visibility: visible; }
+.chrome .spacer { flex: 1; align-self: stretch; }
+.tabs { display: flex; padding: 2px; border-radius: 8px; background: rgba(255, 255, 255, .06); }
+.tabs button, .sizes button {
+  all: unset; cursor: pointer; padding: 2px 9px; border-radius: 6px;
+  font-size: 10px; line-height: 16px; font-weight: 600; letter-spacing: .06em; color: #8b8ba0;
+}
+.tabs button.on { background: rgba(255, 255, 255, .14); color: #f0f0f6; }
+.tabs .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--yellow); margin-left: 5px; vertical-align: 1px; }
+.sizes { display: flex; gap: 2px; }
+.sizes button { padding: 2px 4px; display: grid; place-items: center; }
+.sizes button:hover, .tabs button:hover:not(.on) { background: rgba(255, 255, 255, .07); }
+.sizes button.on { background: rgba(255, 255, 255, .14); }
+.sizes svg { display: block; }
+.chrome .gear { all: unset; cursor: pointer; display: grid; place-items: center; width: 24px; height: 20px; border-radius: 6px; }
+.chrome .gear:hover { background: rgba(255, 255, 255, .07); }
+.chrome .gear.on { background: rgba(255, 255, 255, .14); }
+
+/* ---- Size and glass */
+.settings {
+  position: absolute; top: 36px; right: 8px; z-index: 6; width: 220px; padding: 12px 14px 10px;
+  display: grid; gap: 10px; border-radius: 12px;
+  background: rgba(22, 22, 28, .94); border: 1px solid rgba(255, 255, 255, .1); box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+.settings[hidden] { display: none; }
+.settings label { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; font-size: 12px; font-weight: 600; }
+.settings output { font: 11px ui-monospace, "SF Mono", monospace; color: var(--muted); }
+.settings input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: #cdd6f4; }
+.settings select { font: 600 12px -apple-system, "SF Pro Text", system-ui, sans-serif; color: var(--text); background: rgba(255, 255, 255, .08); border: none; border-radius: 6px; padding: 2px 6px; }
+.settings p { margin: 0; font-size: 11px; color: var(--muted); }
+.settings kbd { font: 10px ui-monospace, "SF Mono", monospace; padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, .1); }
+
+/* ---- Keys */
+.keys { display: grid; grid-template-columns: repeat(4, var(--key)); gap: var(--gap); }
+.key { position: relative; width: var(--key); height: var(--key); border-radius: 10px; background: #000; cursor: pointer; overflow: hidden; }
+.key img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.key.down { transform: scale(.96); filter: brightness(1.25); }
+.key .flash, .zone .flash-icon {
+  position: absolute; inset: 0; display: grid; place-items: center; font-size: 42px; font-weight: 700;
+  background: rgba(0, 0, 0, .55); animation: fade-out 1.1s forwards; pointer-events: none;
+}
+.flash.alert, .flash-icon.alert { color: #f38ba8; }
+.flash.ok, .flash-icon.ok { color: #a6e3a1; }
+@keyframes fade-out { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+
+/* ---- Strip: each quarter is its dial */
+.strip {
+  display: grid; grid-template-columns: repeat(4, 1fr); width: var(--deck-w); height: var(--strip-h); margin-top: var(--pad);
+  border-radius: 10px; overflow: hidden; background: #000; box-shadow: 0 0 0 1px rgba(255, 255, 255, .06);
+}
+.zone { position: relative; cursor: pointer; }
+.zone img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.zone::after { content: ""; position: absolute; inset: 0; transition: background .15s; }
+.zone:hover::after { background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.zone.down::after { background: rgba(255, 255, 255, .14); }
+.tick {
+  position: absolute; top: 4px; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, .7);
+  font: 700 11px ui-monospace, "SF Mono", monospace; color: var(--yellow); animation: tick .7s forwards; pointer-events: none; z-index: 1;
+}
+@keyframes tick { 0% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(-6px); } }
+
+/* ---- Dial controls: ‹ name ›, one under each quarter of the strip */
+.caps { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--gap); margin-top: var(--pad); width: var(--deck-w); }
+.cap {
+  display: flex; align-items: center; height: 26px; border-radius: 13px; overflow: hidden;
+  background: linear-gradient(#25252e, #17171e);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .08) inset, 0 3px 8px rgba(0, 0, 0, .45);
+}
+.cap button { all: unset; cursor: pointer; height: 100%; display: grid; place-items: center; }
+.cap .step { width: 16px; flex: none; font-size: 14px; color: #9399b2; transition: background .12s, color .12s; }
+.cap .step:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+.cap .step.down { background: rgba(255, 255, 255, .14); }
+.cap .push {
+  flex: 1; min-width: 0; padding: 0 3px; color: var(--text); text-align: center; display: block; line-height: 26px;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0; text-transform: uppercase;
+  border-left: 1px solid rgba(255, 255, 255, .06); border-right: 1px solid rgba(255, 255, 255, .06);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cap .push:hover { background: rgba(255, 255, 255, .06); }
+.cap .push.down { background: rgba(255, 255, 255, .14); }
+.cap .push.held { background: rgba(249, 226, 175, .2); color: var(--yellow); }
+.cap.norotate .step { display: none; }
+.cap.norotate .push { border: none; }
+.cap.absent { opacity: .3; pointer-events: none; }
+
+/* ---- Sizes */
+.panel[data-size="dash"] .keys,
+.panel[data-size="keys"] .strip, .panel[data-size="keys"] .caps,
+.panel:not([data-size="puck"]) .puck,
+.panel[data-size="puck"] > :not(.puck):not(.toast):not(.resting) { display: none; }
+.panel[data-size="dash"] .strip { margin-top: 0; }
+
+/* Puck: one key, everything that waits on you. Click to expand. */
+.puck { padding: 0 var(--pad) var(--pad); }
+.puck .grip { height: 12px; display: grid; place-items: center; cursor: grab; }
+.puck .grip::before { content: ""; width: 28px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .2); }
+.puck-key { width: var(--key); height: var(--key); border-radius: 10px; overflow: hidden; background: #000; cursor: pointer; }
+.puck-key img { width: 100%; height: 100%; display: block; }
+
+/* ---- Resting while the hardware is connected; connecting to (or unable to reach) the station */
+.resting {
+  display: none; position: absolute; inset: 0; z-index: 2; padding: 20px; text-align: center;
+  flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  /* As tinted as the case, so the glass shows through; the blur hides the resting deck behind it. */
+  background: rgba(14, 14, 19, max(var(--tint, .96), .55)); backdrop-filter: blur(14px);
+}
+.panel.rest .resting:not(.offline-note), .panel.offline .offline-note { display: flex; }
+.panel[data-size="puck"] .resting { padding: 8px; }
+.panel[data-size="puck"] .resting p, .panel[data-size="puck"] .resting button { display: none; }
+.panel.rest[data-size="puck"] .resting::before { content: "zZ"; font: 700 20px ui-monospace, monospace; color: var(--muted); }
+.panel.offline[data-size="puck"] .offline-note::before { content: "…"; font: 700 24px ui-monospace, monospace; color: var(--muted); }
+.resting button[hidden] { display: none; }
+.resting-title { margin: 0; font-size: 15px; font-weight: 600; }
+.resting-detail { margin: 0 0 10px; color: var(--muted); max-width: 340px; }
+.resting button {
+  all: unset; cursor: pointer; padding: 6px 14px; border-radius: 8px;
+  background: rgba(255, 255, 255, .12); font-weight: 600;
+}
+.resting button:hover { background: rgba(255, 255, 255, .2); }
+
+.toast {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 3;
+  padding: 5px 10px; border-radius: 8px; background: rgba(0, 0, 0, .75); color: var(--text);
+  font-size: 11px; white-space: nowrap; opacity: 0; transition: opacity .25s; pointer-events: none;
+}
+.toast.show { opacity: 1; }

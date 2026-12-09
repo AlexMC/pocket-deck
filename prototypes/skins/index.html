@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Deck: skin prototypes</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 13px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif; color: #e6e6ee; background: #08080c;
+    -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  .bar {
+    display: flex; gap: 6px; align-items: center; padding: 10px 16px; background: #111118; border-bottom: 1px solid #222;
+  }
+  .bar b { margin-right: 10px; }
+  .bar button {
+    all: unset; cursor: pointer; padding: 4px 10px; border-radius: 7px; background: rgba(255,255,255,.07); font-size: 12px; font-weight: 600;
+  }
+  .bar button.on { background: #cdd6f4; color: #11111b; }
+  .bar .status { margin-left: auto; color: #7f849c; font-size: 12px; }
+
+  /* ---- A laptop screen: 1280 × 800 points, the size of a 13" MacBook at its default scale */
+  .screen {
+    position: relative; width: 1280px; height: 800px; margin: 18px auto; border-radius: 14px; overflow: hidden;
+    background:
+      radial-gradient(60% 55% at 80% 15%, rgba(250, 179, 135, .55), transparent 60%),
+      radial-gradient(70% 60% at 10% 95%, rgba(137, 180, 250, .5), transparent 60%),
+      linear-gradient(160deg, #3d2c5e 0%, #1c2147 55%, #0d0f1f 100%);
+    box-shadow: 0 0 0 10px #1b1b22, 0 0 0 11px #333, 0 30px 80px rgba(0,0,0,.6);
+  }
+  .menubar {
+    position: absolute; inset: 0 0 auto; height: 24px; display: flex; align-items: center; gap: 16px; padding: 0 14px;
+    background: rgba(20, 20, 30, .35); backdrop-filter: blur(20px); font-size: 12.5px;
+  }
+  .menubar .spacer { flex: 1; }
+  .notch { position: absolute; left: 50%; top: 0; width: 180px; height: 24px; margin-left: -90px; background: #000; border-radius: 0 0 10px 10px; }
+  .window {
+    position: absolute; border-radius: 10px; background: rgba(30, 30, 40, .92); border: 1px solid rgba(255,255,255,.08);
+    box-shadow: 0 20px 50px rgba(0,0,0,.45); overflow: hidden;
+  }
+  .window .tb { height: 28px; display: flex; gap: 7px; align-items: center; padding: 0 11px; }
+  .window .tb i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .window pre { margin: 0; padding: 6px 16px; font: 11.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; color: #a6adc8; }
+  .doc { background: #f4f1ea; }
+  .doc p { margin: 10px 22px; color: #333; font: 13px/1.6 Georgia, serif; }
+
+  .skin { position: absolute; display: none; }
+  .screen[data-skin="all"] .skin, .screen[data-skin="island"] .island, .screen[data-skin="dock"] .dock,
+  .screen[data-skin="rail"] .rail, .screen[data-skin="marquee"] .marquee, .screen[data-skin="orbit"] .orbit { display: block; }
+
+  /* Glass, as the real panel draws it */
+  .glass {
+    background: rgba(18, 18, 26, .38); backdrop-filter: blur(22px) saturate(1.5);
+    border: 1px solid rgba(255, 255, 255, .16); box-shadow: 0 18px 40px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255,255,255,.12);
+  }
+  .lcd { background: #000; overflow: hidden; display: block; }
+  .lcd img, .key img { width: 100%; height: 100%; display: block; object-fit: cover; }
+  /* The strip is one picture across four quarters: always shown joined, never cut apart. */
+  .joined { display: flex; overflow: hidden; background: #000; }
+  .joined img { width: 25%; height: 100%; flex: none; display: block; }
+  .key { background: #000; overflow: hidden; border-radius: 8px; position: relative; }
+  .badge {
+    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #f9e2af; color: #1e1e2e;
+    font: 700 11px/18px ui-monospace, "SF Mono", monospace; text-align: center;
+  }
+  .badge.urgent { background: #f38ba8; animation: pulse 1.4s infinite; }
+  .badge.none { background: rgba(255,255,255,.14); color: #cdd6f4; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 5px rgba(243, 139, 168, .25); } }
+  .label { font: 700 9px ui-monospace, "SF Mono", monospace; letter-spacing: .06em; color: #9399b2; text-transform: uppercase; }
+
+  /* ---- 1. Island: a capsule at the notch that opens on hover */
+  .island { left: 50%; top: 4px; transform: translateX(-50%); z-index: 20; }
+  .island .shell {
+    width: 300px; height: 36px; border-radius: 18px; background: #000; overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0,0,0,.5); transition: width .35s cubic-bezier(.2,.9,.2,1), height .35s cubic-bezier(.2,.9,.2,1), border-radius .35s;
+    display: grid; grid-template-rows: 36px 1fr;
+  }
+  .island:hover .shell { width: 470px; height: 196px; border-radius: 26px; }
+  .island .top { display: flex; align-items: center; gap: 9px; padding: 0 9px 0 12px; }
+  .island .top .joined { height: 24px; width: 192px; border-radius: 6px; }
+  .island .top .name { flex: 1; font: 700 11px ui-monospace, monospace; letter-spacing: .08em; color: #cdd6f4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .island .body { padding: 4px 14px 14px; opacity: 0; transition: opacity .2s .1s; }
+  .island:hover .body { opacity: 1; }
+  .island .keys { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  .island .keys .key { aspect-ratio: 1; }
+  .island .strip { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 8px; border-radius: 8px; overflow: hidden; }
+  .island .strip .lcd { aspect-ratio: 2 / 1; }
+  .island .dials { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 6px; text-align: center; }
+
+  /* ---- 2. Dock: one row, magnified like the macOS Dock */
+  .dock { left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 20; }
+  .dock .shell { display: flex; align-items: flex-end; gap: 6px; padding: 7px 10px; border-radius: 18px; }
+  .dock .item { width: 40px; height: 40px; transition: width .12s, height .12s; flex: none; }
+  .dock .item.wide { width: 320px; }
+  .dock .item .key, .dock .item .joined { width: 100%; height: 100%; border-radius: 8px; }
+  .dock .sep { width: 1px; align-self: stretch; background: rgba(255,255,255,.2); margin: 4px 2px; }
+  .dock .tip {
+    position: absolute; left: 50%; bottom: 100%; margin-bottom: 8px; transform: translateX(-50%); white-space: nowrap;
+    padding: 3px 9px; border-radius: 7px; background: rgba(20,20,28,.85); font-size: 11px; opacity: 0; transition: opacity .15s;
+  }
+  .dock .shell:hover .tip { opacity: 1; }
+
+  /* ---- 3. Rail: a thin column on the screen's edge, magnifying leftwards */
+  .rail { right: 6px; top: 50%; transform: translateY(-50%); z-index: 20; }
+  .rail .shell { width: 104px; padding: 7px; border-radius: 16px; display: grid; gap: 6px; }
+  .rail .head { display: flex; justify-content: space-between; align-items: center; padding: 0 2px 2px; }
+  .rail .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .rail .keys .key { aspect-ratio: 1; }
+  .rail .joined { width: 100%; height: 22.5px; border-radius: 5px; }
+  .rail .zoomable { transition: transform .15s; transform-origin: right center; position: relative; z-index: 1; }
+  .rail .zoomable:hover { transform: scale(2.6); z-index: 5; box-shadow: 0 10px 30px rgba(0,0,0,.6); }
+  .rail .joined.zoomable:hover { transform: scale(3.6); }
+
+  /* ---- 4. Marquee: one small LCD that cycles through everything */
+  .marquee { left: 18px; top: 34px; z-index: 20; }
+  .marquee .shell { width: 248px; padding: 7px; border-radius: 14px; }
+  .marquee .screen-lcd { position: relative; height: 92px; border-radius: 9px; background: #000; overflow: hidden; }
+  .marquee .slide { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; transition: opacity .45s; }
+  .marquee .slide.on { opacity: 1; }
+  /* The strip is wider than the LCD: it pans across, like a marquee. */
+  .marquee .slide.strip { place-items: start; }
+  .marquee .slide.strip .joined { height: 92px; width: 736px; border-radius: 0; animation: pan 7s ease-in-out infinite alternate; }
+  @keyframes pan { from { transform: translateX(0); } to { transform: translateX(-502px); } }
+  .marquee .slide.key img { width: 92px; height: 92px; }
+  .marquee .slide .what { position: absolute; left: 8px; top: 6px; }
+  .marquee .foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 0 2px; }
+  .marquee .dots { display: flex; gap: 3px; flex: 1; flex-wrap: wrap; }
+  .marquee .dots i { width: 5px; height: 5px; border-radius: 50%; background: rgba(255,255,255,.2); display: block; }
+  .marquee .dots i.on { background: #cdd6f4; }
+
+  /* ---- 5. Orbit: keys on a ring, the one you point at in the middle */
+  .orbit { right: 150px; bottom: 96px; z-index: 20; }
+  .orbit .shell { position: relative; width: 236px; height: 236px; border-radius: 50%; }
+  .orbit .ring .key { position: absolute; width: 46px; height: 46px; border-radius: 50%; transition: transform .15s; }
+  .orbit .ring .key:hover, .orbit .ring .key.sel { transform: scale(1.18); box-shadow: 0 0 0 2px #cdd6f4; }
+  .orbit .core {
+    position: absolute; left: 50%; top: 50%; width: 104px; height: 104px; margin: -52px 0 0 -52px; border-radius: 22px; overflow: hidden;
+    background: #000; box-shadow: 0 0 0 1px rgba(255,255,255,.12);
+  }
+  .orbit .core img { width: 100%; height: 100%; display: block; }
+  .orbit .count { position: absolute; right: 18px; top: 18px; }
+  .orbit .chin { position: absolute; left: 50%; bottom: -16px; width: 184px; height: 23px; margin-left: -92px; border-radius: 7px; box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 8px 20px rgba(0,0,0,.5); }
+
+  .note { width: 1280px; margin: 0 auto 30px; color: #9399b2; font-size: 12.5px; }
+  .note b { color: #cdd6f4; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>Pocket Deck skins</b>
+  <button data-skin="all" class="on">All</button>
+  <button data-skin="island">Island</button>
+  <button data-skin="dock">Dock</button>
+  <button data-skin="rail">Rail</button>
+  <button data-skin="marquee">Marquee</button>
+  <button data-skin="orbit">Orbit</button>
+  <span class="status" id="status">Connecting to Pocket Deck on this Mac…</span>
+</div>
+
+<div class="screen" id="screen" data-skin="all">
+  <div class="menubar"><b></b><b>Rex</b><span>File</span><span>Edit</span><span>View</span><span class="spacer"></span><span>Wi-Fi</span><span>Tue 9 Dec 10:41</span></div>
+  <div class="notch"></div>
+  <div class="window" style="left:60px;top:120px;width:700px;height:470px">
+    <div class="tb"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+<pre>omp › Build the plugin and run the tests
+  ✓ tsc --noEmit
+  ✓ 16 tests passed
+
+claude-code › bytes-bolts
+  ? Allow rm -rf .preview [y/N]</pre>
+  </div>
+  <div class="window doc" style="left:520px;top:200px;width:520px;height:420px">
+    <div class="tb" style="background:#e9e5dc"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <p>The panel should float over work like this without getting in its way: small at rest, legible when you look at it, and never stealing focus.</p>
+    <p>Each skin below shows the same live data from your decks, arranged differently.</p>
+  </div>
+
+  <!-- 1. Island -->
+  <div class="skin island"><div class="shell">
+    <div class="top"><span class="badge" data-attention></span><span class="name" data-profile></span><span class="joined" data-joined></span></div>
+    <div class="body">
+      <div class="keys" data-keys></div>
+      <div class="strip" data-strip></div>
+      <div class="dials" data-dial-names></div>
+    </div>
+  </div></div>
+
+  <!-- 2. Dock -->
+  <div class="skin dock"><div class="shell glass" data-dock></div></div>
+
+  <!-- 3. Rail -->
+  <div class="skin rail"><div class="shell glass">
+    <div class="head"><span class="label" data-profile></span><span class="badge" data-attention></span></div>
+    <div class="keys" data-keys data-zoom></div>
+    <span class="joined zoomable" data-joined></span>
+  </div></div>
+
+  <!-- 4. Marquee -->
+  <div class="skin marquee"><div class="shell glass">
+    <div class="screen-lcd" data-marquee></div>
+    <div class="foot"><span class="dots" data-dots></span><span class="label" data-profile></span><span class="badge" data-attention></span></div>
+  </div></div>
+
+  <!-- 5. Orbit -->
+  <div class="skin orbit"><div class="shell glass">
+    <div class="ring" data-ring></div>
+    <div class="core" data-core></div>
+    <span class="joined chin" data-joined></span>
+    <span class="badge count" data-attention></span>
+  </div></div>
+</div>
+
+<div class="note">
+  <b>Live data, read-only.</b> This page connects to Pocket Deck's host on this Mac (loopback) and shows what your plugins draw right now; it sends nothing back.
+  <b>Hover</b> each skin: Island opens, Dock and Rail magnify, Marquee pauses (scroll to step), Orbit shows the key you point at in the middle.
+</div>
+
+<script>
+const PORT = new URLSearchParams(location.search).get("port") || "47821";
+// Opened as a file: the host on this Mac. Served (serve.mjs, perhaps through peek to a phone): its relay.
+const SOCKET = location.protocol.startsWith("http")
+  ? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ui`
+  : `ws://127.0.0.1:${PORT}/ui`;
+
+// The laptop screen fits narrower displays, such as a phone's.
+function fitScreen() {
+  const scale = Math.min(1, (window.innerWidth - 12) / 1280);
+  for (const node of [document.getElementById("screen"), document.querySelector(".note")]) node.style.zoom = String(scale);
+}
+addEventListener("resize", fitScreen);
+fitScreen();
+let snapshot = null;
+const $all = (selector) => [...document.querySelectorAll(selector)];
+
+/** Every image says which key ("k3") or dial ("d1") it shows, so updates swap sources without rebuilding. */
+function img(src, ref) {
+  const image = document.createElement("img");
+  image.alt = "";
+  if (ref) image.dataset.ref = ref;
+  if (src) image.src = src;
+  return image;
+}
+function key(src, index) {
+  const box = document.createElement("span");
+  box.className = "key";
+  box.append(img(src, `k${index}`));
+  return box;
+}
+function lcd(src, index) {
+  const box = document.createElement("span");
+  box.className = "lcd";
+  box.append(img(src, `d${index}`));
+  return box;
+}
+function refreshImages() {
+  for (const image of $all("img[data-ref]")) {
+    const index = Number(image.dataset.ref.slice(1));
+    const src = image.dataset.ref[0] === "k" ? snapshot.keys[index]?.image : snapshot.dials[index]?.canvas;
+    if (src && image.getAttribute("src") !== src) image.src = src;
+  }
+}
+/** The strip's four quarters, side by side: one picture, as on the hardware. */
+function joinedImages() {
+  return [0, 1, 2, 3].map((index) => img(snapshot.dials[index]?.canvas, `d${index}`));
+}
+function joinedNode() {
+  const box = document.createElement("span");
+  box.className = "joined";
+  box.append(...joinedImages());
+  return box;
+}
+const dialName = (dial, index) => dial?.trigger?.rotate || dial?.trigger?.push || `Dial ${index + 1}`;
+const profileTitle = () => snapshot?.profiles.find((profile) => profile.id === snapshot.current)?.title ?? "";
+
+function render() {
+  if (!snapshot) return;
+  const { keys, dials, attention } = snapshot;
+  for (const badge of $all("[data-attention]")) {
+    badge.textContent = attention.count;
+    badge.className = `badge ${attention.count === 0 ? "none" : attention.urgent ? "urgent" : ""} ${badge.classList.contains("count") ? "count" : ""}`;
+  }
+  for (const name of $all("[data-profile]")) name.textContent = profileTitle();
+  for (const holder of $all("[data-joined]")) holder.replaceChildren(...joinedImages());
+  for (const holder of $all("[data-keys]")) {
+    holder.replaceChildren(...keys.map((k, index) => {
+      const box = key(k.image, index);
+      if (holder.hasAttribute("data-zoom")) box.classList.add("zoomable");
+      return box;
+    }));
+  }
+  for (const holder of $all("[data-strip]")) {
+    holder.replaceChildren(...dials.map((d, index) => {
+      const box = lcd(d.canvas, index);
+      if (holder.hasAttribute("data-zoom")) box.classList.add("zoomable");
+      return box;
+    }));
+  }
+  for (const holder of $all("[data-dial-names]")) {
+    holder.replaceChildren(...dials.map((d, index) => Object.assign(document.createElement("span"), { className: "label", textContent: dialName(d, index) })));
+  }
+  renderDock();
+  renderOrbit();
+  renderMarquee();
+}
+
+// ---- Dock: fish-eye magnification, like the macOS Dock
+function renderDock() {
+  const shell = document.querySelector("[data-dock]");
+  const items = [
+    ...snapshot.keys.map((k, index) => ({ node: key(k.image, index), wide: false, tip: `Key ${index + 1}` })),
+    "sep",
+    { node: joinedNode(), wide: true, tip: "Strip" }
+  ];
+  shell.replaceChildren(...items.map((item) => {
+    if (item === "sep") return Object.assign(document.createElement("span"), { className: "sep" });
+    const box = document.createElement("span");
+    box.className = `item${item.wide ? " wide" : ""}`;
+    box.dataset.tip = item.tip;
+    box.append(item.node);
+    return box;
+  }));
+  const tip = Object.assign(document.createElement("span"), { className: "tip" });
+  shell.append(tip);
+}
+document.querySelector("[data-dock]").addEventListener("mousemove", (event) => {
+  for (const item of $all(".dock .item")) {
+    const box = item.getBoundingClientRect();
+    const distance = Math.abs(event.clientX - (box.left + box.width / 2));
+    const scale = 1 + 1.6 * Math.max(0, 1 - distance / 140);
+    const base = item.classList.contains("wide") ? 320 : 40;
+    item.style.height = `${40 * scale}px`;
+    item.style.width = `${base * scale}px`;
+    if (distance < box.width / 2) document.querySelector(".dock .tip").textContent = `${item.dataset.tip} · ${profileTitle()}`;
+  }
+});
+document.querySelector("[data-dock]").addEventListener("mouseleave", () => {
+  for (const item of $all(".dock .item")) { item.style.height = ""; item.style.width = ""; }
+});
+
+// ---- Orbit: keys on a ring; the core shows the key you point at, else dial 1's LCD
+let orbitSelection = null;
+function renderOrbit() {
+  const ring = document.querySelector("[data-ring]");
+  ring.replaceChildren(...snapshot.keys.map((k, index) => {
+    const box = key(k.image, index);
+    const angle = -Math.PI / 2 + (index / snapshot.keys.length) * Math.PI * 2;
+    box.style.left = `${118 + 92 * Math.cos(angle) - 23}px`;
+    box.style.top = `${118 + 92 * Math.sin(angle) - 23}px`;
+    box.classList.toggle("sel", orbitSelection === index);
+    box.addEventListener("mouseenter", () => { orbitSelection = index; renderOrbitCore(); });
+    box.addEventListener("mouseleave", () => { orbitSelection = null; renderOrbitCore(); });
+    return box;
+  }));
+  renderOrbitCore();
+}
+/** The core shows the key you point at; otherwise the top right one (Rex Deck's Inbox, Print Deck's Alerts). */
+function renderOrbitCore() {
+  const core = document.querySelector("[data-core]");
+  const index = orbitSelection ?? 3;
+  core.replaceChildren(img(snapshot.keys[index]?.image, `k${index}`));
+}
+
+// ---- Marquee: the strip pans by, then each key in turn; hover pauses, scrolling steps
+let marqueeAt = 0;
+let marqueePaused = false;
+function marqueeSlides() {
+  return [
+    { kind: "strip", what: "Strip" },
+    ...snapshot.keys.map((k, index) => ({ kind: "key", src: k.image, ref: `k${index}`, what: `Key ${index + 1}` })).filter((slide) => slide.src)
+  ];
+}
+function renderMarquee() {
+  const slides = marqueeSlides();
+  if (!slides.length) return;
+  marqueeAt %= slides.length;
+  const holder = document.querySelector("[data-marquee]");
+  holder.replaceChildren(...slides.map((slide, index) => {
+    const node = document.createElement("div");
+    node.className = `slide ${slide.kind}${index === marqueeAt ? " on" : ""}`;
+    const picture = slide.kind === "strip" ? joinedNode() : img(slide.src, slide.ref);
+    node.append(picture, Object.assign(document.createElement("span"), { className: "label what", textContent: slide.what }));
+    return node;
+  }));
+  document.querySelector("[data-dots]").replaceChildren(...slides.map((_, index) => Object.assign(document.createElement("i"), { className: index === marqueeAt ? "on" : "" })));
+}
+function stepMarquee(by) {
+  const count = marqueeSlides().length;
+  if (!count) return;
+  marqueeAt = (marqueeAt + by + count) % count;
+  $all(".marquee .slide").forEach((slide, index) => slide.classList.toggle("on", index === marqueeAt));
+  $all(".marquee .dots i").forEach((dot, index) => dot.classList.toggle("on", index === marqueeAt));
+}
+// The strip's slide lasts as long as its pan; a key's, a glance.
+(function advance() {
+  if (!marqueePaused && snapshot) stepMarquee(1);
+  setTimeout(advance, marqueeAt === 0 ? 7000 : 2600);
+})();
+const marquee = document.querySelector(".marquee");
+marquee.addEventListener("mouseenter", () => { marqueePaused = true; });
+marquee.addEventListener("mouseleave", () => { marqueePaused = false; });
+marquee.addEventListener("wheel", (event) => { event.preventDefault(); stepMarquee(Math.sign(event.deltaY) || 1); }, { passive: false });
+
+// ---- Skin switcher
+for (const button of $all(".bar button")) {
+  button.addEventListener("click", () => {
+    document.getElementById("screen").dataset.skin = button.dataset.skin;
+    $all(".bar button").forEach((other) => other.classList.toggle("on", other === button));
+  });
+}
+
+// ---- Live data, read-only: snapshots and updates from the host; nothing is sent back
+let pending = false;
+function scheduleRender() {
+  if (pending) return;
+  pending = true;
+  setTimeout(() => { pending = false; render(); }, 120);
+}
+function connect() {
+  const socket = new WebSocket(SOCKET);
+  const status = document.getElementById("status");
+  socket.onopen = () => { status.textContent = "Live: your decks, via Pocket Deck on this Mac"; };
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type === "snapshot") {
+      snapshot = message.snapshot;
+      scheduleRender();
+      return;
+    }
+    if (!snapshot) return;
+    if (message.type === "key") snapshot.keys[message.index] = message.key;
+    else if (message.type === "dial") snapshot.dials[message.index] = message.dial;
+    else return;
+    refreshImages();
+  };
+  socket.onclose = () => {
+    status.textContent = "Not connected: start Pocket Deck on this Mac (as the Stream Deck Mac)";
+    setTimeout(connect, 2000);
+  };
+}
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "name": "pocket-deck",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A floating Stream Deck+ for your Mac: runs your Stream Deck plugins while the hardware isn't connected.",
+  "license": "MIT",
+  "author": "Alexandre Carvalho",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "deck-attention": "github:AlexMC/deck-attention#v0.1.0",
+    "ws": "8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "@types/ws": "8.18.1",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  }
+}

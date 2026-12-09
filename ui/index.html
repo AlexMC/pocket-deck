@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pocket Deck</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="skins.css">
+</head>
+<body>
+<div class="panel" id="panel" data-size="full">
+  <div class="chrome">
+    <div class="tabs" id="tabs"></div>
+    <span class="spacer drag"></span>
+    <div class="sizes" id="sizes"></div>
+    <button class="gear" id="gear" title="Size and glass"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 4h6M11 4h1M2 10h1M6 10h6" stroke="#9aa" stroke-width="1.4" stroke-linecap="round"/><circle cx="9.5" cy="4" r="1.6" fill="none" stroke="#9aa" stroke-width="1.4"/><circle cx="4.5" cy="10" r="1.6" fill="none" stroke="#9aa" stroke-width="1.4"/></svg></button>
+  </div>
+  <div class="settings" id="settings" hidden>
+    <label class="choice"><span>Skin</span><select id="skinSelect"></select></label>
+    <label><span>Size</span><output id="zoomValue"></output><input type="range" id="zoom" min="50" max="100" step="5"></label>
+    <label><span>Glass</span><output id="glassValue"></output><input type="range" id="glass" min="0" max="100" step="5"></label>
+    <p><kbd>⌘−</kbd> <kbd>⌘=</kbd> <kbd>⌘0</kbd> also resize</p>
+  </div>
+  <div class="keys" id="keys"></div>
+  <div class="strip" id="strip"></div>
+  <div class="caps" id="caps"></div>
+  <div class="puck" id="puck">
+    <div class="grip drag"></div>
+    <div class="puck-key"><img id="puckImage" alt=""></div>
+  </div>
+  <div class="resting" id="resting">
+    <p class="resting-title" id="restingTitle"></p>
+    <p class="resting-detail" id="restingDetail"></p>
+    <button id="useAnyway">Use Pocket Deck anyway</button>
+  </div>
+  <div class="resting offline-note">
+    <p class="resting-title" id="offlineTitle"></p>
+    <p class="resting-detail" id="offlineDetail"></p>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+<div class="skins" id="skins" hidden></div>
+<!-- A classic script: WebKit won't load modules into a file:// page, which is how the app shows this one. -->
+<script defer src="app.js"></script>
+</body>
+</html>

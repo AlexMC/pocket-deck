@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Deck: skins, second round</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    font: 13px/1.35 -apple-system, "SF Pro Text", system-ui, sans-serif; color: #e6e6ee; background: #08080c;
+    -webkit-font-smoothing: antialiased; user-select: none;
+  }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 16px; background: #111118; border-bottom: 1px solid #222; }
+  .bar b { margin-right: 8px; }
+  .bar button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: 7px; background: rgba(255,255,255,.07); font-size: 12px; font-weight: 600; }
+  .bar button.on { background: #cdd6f4; color: #11111b; }
+  .bar .gap { width: 14px; }
+
+  /* ---- Laptop screen, 1280 × 800 points */
+  .screen {
+    position: relative; width: 1280px; height: 800px; margin: 18px auto; border-radius: 14px; overflow: hidden;
+    background:
+      radial-gradient(60% 55% at 80% 15%, rgba(250, 179, 135, .55), transparent 60%),
+      radial-gradient(70% 60% at 10% 95%, rgba(137, 180, 250, .5), transparent 60%),
+      linear-gradient(160deg, #3d2c5e 0%, #1c2147 55%, #0d0f1f 100%);
+    box-shadow: 0 0 0 10px #1b1b22, 0 0 0 11px #333, 0 30px 80px rgba(0,0,0,.6);
+  }
+  .menubar { position: absolute; inset: 0 0 auto; height: 24px; display: flex; align-items: center; gap: 16px; padding: 0 14px; background: rgba(20, 20, 30, .35); backdrop-filter: blur(20px); font-size: 12.5px; z-index: 1; }
+  .menubar .spacer { flex: 1; }
+  .notch { position: absolute; left: 50%; top: 0; width: 180px; height: 24px; margin-left: -90px; background: #000; border-radius: 0 0 10px 10px; z-index: 2; }
+  .window { position: absolute; border-radius: 10px; background: rgba(30, 30, 40, .94); border: 1px solid rgba(255,255,255,.08); box-shadow: 0 20px 50px rgba(0,0,0,.45); overflow: hidden; }
+  .window .tb { height: 28px; display: flex; gap: 7px; align-items: center; padding: 0 11px; }
+  .window .tb i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .window pre { margin: 0; padding: 6px 16px; font: 11.5px/1.6 ui-monospace, "SF Mono", Menlo, monospace; color: #a6adc8; }
+  .doc { background: #f4f1ea; }
+  .doc p { margin: 10px 22px; color: #333; font: 13px/1.6 Georgia, serif; }
+
+  .skin { position: absolute; display: none; z-index: 10; }
+  .screen[data-skin="all"] .skin { display: block; }
+  .screen[data-skin="island"] .island, .screen[data-skin="dock"] .dock, .screen[data-skin="rail"] .rail,
+  .screen[data-skin="pills"] .pills, .screen[data-skin="halo"] .halo, .screen[data-skin="mini"] .mini { display: block; }
+
+  .glass {
+    background: rgba(18, 18, 26, .4); backdrop-filter: blur(22px) saturate(1.5);
+    border: 1px solid rgba(255, 255, 255, .16); box-shadow: 0 18px 40px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255,255,255,.12);
+  }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  /* ---- Tones: what a key's state means, everywhere */
+  [data-tone="working"] { --c: #89b4fa; }
+  [data-tone="done"] { --c: #a6e3a1; }
+  [data-tone="blocked"] { --c: #f9e2af; }
+  [data-tone="error"] { --c: #f38ba8; }
+  [data-tone="idle"] { --c: #6c7086; }
+  [data-tone="empty"] { --c: #45475a; }
+  [data-tone="actions"] { --c: #cba6f7; }
+  [data-tone="off"] { --c: #585b70; }
+  [data-tone="info"] { --c: #94e2d5; }
+  .blink { animation: blink 1.1s steps(2, start) infinite; }
+  @keyframes blink { to { opacity: .35; } }
+
+  /* A key drawn from what it means: a coloured tile with its glyph or value, then its name and state. */
+  .tile {
+    position: relative; overflow: hidden; border-radius: 10px; background: color-mix(in srgb, var(--c) 18%, #111118);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 70%, transparent);
+    display: grid; place-items: center; color: var(--c);
+  }
+  .tile .glyph { font: 800 18px/1 ui-monospace, "SF Mono", Menlo, monospace; }
+  .tile .icon { width: 84%; height: 84%; display: block; }
+  /* Icons: the part on the plate, a progress ring around it, the printer, a spool wound to what is left. */
+  svg.icon { overflow: visible; }
+
+  /* ---- A. Island: one line at the notch, the key that matters most; opens into labelled tiles */
+  .island { left: 50%; top: 4px; transform: translateX(-50%); z-index: 20; }
+  .island .shell {
+    width: 330px; height: 34px; border-radius: 17px; background: #000; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,.5);
+    transition: width .35s cubic-bezier(.2,.9,.2,1), height .35s cubic-bezier(.2,.9,.2,1), border-radius .35s;
+  }
+  .island:hover .shell { width: 500px; height: 214px; border-radius: 24px; }
+  .island .line { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 12px; white-space: nowrap; }
+  .island .line .dotrow { display: flex; gap: 3px; margin-left: auto; }
+  .island .line .dotrow i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); display: block; }
+  .island .line .headline { font-weight: 700; color: var(--c); overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+  .island .line .what { color: #9399b2; font-size: 11px; }
+  .island .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 4px 10px 8px; opacity: 0; transition: opacity .2s .12s; }
+  .island:hover .grid { opacity: 1; }
+  .island .cell { position: relative; height: 68px; border-radius: 10px; padding: 7px 8px; display: grid; align-content: space-between;
+    background: color-mix(in srgb, var(--c) 16%, #111118); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent); }
+  .island .cell .tag { font: 700 8.5px ui-monospace, monospace; letter-spacing: .06em; color: var(--c); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .island .cell .title { font-weight: 700; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .island .cell .state { font: 700 9.5px ui-monospace, monospace; color: var(--c); }
+  .island .cell .icon { position: absolute; right: 6px; top: 7px; width: 28px; height: 28px; color: var(--c); }
+  .island .cell.has-icon .tag, .island .cell.has-icon .title { padding-right: 28px; }
+  .island .status { margin: 0 12px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.1); color: #7f849c; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s .12s; }
+  .island:hover .status { opacity: 1; }
+
+  /* ---- B. Dock: fixed height; keys magnify upwards out of it, like the macOS Dock */
+  .dock { left: 50%; bottom: 8px; transform: translateX(-50%); z-index: 20; }
+  .dock .shell { height: 58px; display: flex; align-items: flex-end; gap: 6px; padding: 0 10px 8px; border-radius: 18px; overflow: visible; }
+  .dock .slot { width: 42px; height: 42px; flex: none; position: relative; transition: width .1s; }
+  .dock .slot .tile { position: absolute; left: 50%; bottom: 0; width: 42px; height: 42px; margin-left: -21px; transform-origin: bottom center; transition: transform .1s; }
+  .dock .sep { width: 1px; height: 34px; background: rgba(255,255,255,.2); margin: 0 4px 4px; }
+  .dock .status { height: 42px; width: 230px; border-radius: 10px; padding: 6px 10px; background: rgba(0,0,0,.45); font-size: 10.5px; line-height: 1.35; color: #a6adc8; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .dock .status b { color: #cdd6f4; display: block; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dock .bubble { position: absolute; bottom: calc(100% + 64px); left: 0; transform: translateX(-50%); white-space: nowrap; padding: 5px 10px; border-radius: 8px;
+    background: rgba(17,17,24,.92); box-shadow: 0 6px 18px rgba(0,0,0,.4); font-size: 11.5px; opacity: 0; transition: opacity .12s; pointer-events: none; }
+  .dock .bubble b { color: var(--c); }
+  .dock .shell:hover .bubble { opacity: 1; }
+
+  /* ---- C. Rail: a list on the screen's edge; every key a readable line */
+  .rail { right: 8px; top: 228px; z-index: 20; }
+  .rail .shell { width: 196px; padding: 8px; border-radius: 16px; display: grid; gap: 3px; }
+  .rail .head { display: flex; justify-content: space-between; align-items: center; padding: 0 4px 4px; font: 700 10px ui-monospace, monospace; letter-spacing: .08em; color: #9399b2; }
+  .rail .row { display: grid; grid-template-columns: 24px 1fr auto; column-gap: 8px; align-items: center; padding: 4px 6px; border-radius: 8px; transition: background-color .2s ease; }
+  .rail .row:hover { background-color: rgba(255,255,255,.08); }
+  .rail .row .tile { width: 24px; height: 24px; border-radius: 6px; }
+  .rail .row .tile .glyph { font-size: 11px; }
+  .rail .row .title { font-weight: 650; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rail .row .state { font: 700 9.5px ui-monospace, monospace; color: var(--c); }
+  /* The detail opens by growing its row from nothing, so the rows below slide rather than jump. */
+  .rail .row .detail { grid-column: 2 / -1; display: grid; grid-template-rows: 0fr; opacity: 0;
+    transition: grid-template-rows .26s cubic-bezier(.2,.8,.2,1), opacity .2s ease; }
+  .rail .row .detail > span { min-height: 0; overflow: hidden; font-size: 10.5px; line-height: 16px; color: #7f849c; white-space: nowrap; text-overflow: ellipsis; }
+  .rail .row:hover .detail { grid-template-rows: 1fr; opacity: 1; }
+  .rail .foot { margin-top: 4px; padding: 6px 6px 2px; border-top: 1px solid rgba(255,255,255,.1); font-size: 10.5px; color: #7f849c; }
+
+  /* ---- D. Pills: only what needs you, as words; everything else a dot */
+  .pills { right: 16px; top: 34px; z-index: 20; }
+  .pills .shell { display: flex; align-items: center; gap: 5px; padding: 5px; border-radius: 15px; }
+  .pills .pill { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px 0 6px; border-radius: 11px; white-space: nowrap;
+    background: color-mix(in srgb, var(--c) 22%, rgba(17,17,24,.6)); color: var(--c); font-size: 11.5px; font-weight: 700; }
+  .pills .pill .glyph { font: 800 11px ui-monospace, monospace; }
+  /* A dot grows into a pill: its height, padding and name's width all ease together. */
+  .pills .dot { display: flex; align-items: center; height: 9px; min-width: 9px; padding: 0; border-radius: 11px; background-color: var(--c);
+    transition: height .3s cubic-bezier(.2,.8,.2,1), padding .3s cubic-bezier(.2,.8,.2,1), background-color .3s ease; }
+  .pills .shell:hover .dot { height: 22px; padding: 0 8px; background-color: color-mix(in srgb, var(--c) 22%, rgba(17,17,24,.6)); }
+  .pills .dot span { max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; font-size: 11px; font-weight: 650; color: var(--c);
+    transition: max-width .34s cubic-bezier(.2,.8,.2,1), opacity .22s ease .06s; }
+  .pills .shell:hover .dot span { max-width: 120px; opacity: 1; }
+
+  /* ---- E. Halo: a ring of eight states, the count of what needs you in the middle */
+  .halo { right: 230px; bottom: 100px; z-index: 20; }
+  .halo .shell { position: relative; width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; }
+  .halo svg { position: absolute; inset: 8px; }
+  .halo svg path { cursor: pointer; }
+  /* The arc you point at is redrawn on top, wider, so it never sits under its neighbours. */
+  .halo svg path.lift { pointer-events: none; opacity: 0; transition: opacity .15s ease, stroke-width .18s cubic-bezier(.2,.8,.2,1); }
+  .halo svg path.lift.on { opacity: 1; }
+  .halo .core { text-align: center; }
+  .halo .core b { display: block; font: 800 26px/1 ui-monospace, monospace; }
+  .halo .core span { font: 700 8.5px ui-monospace, monospace; letter-spacing: .08em; color: #9399b2; }
+  .halo .label { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); white-space: nowrap; padding: 4px 9px; border-radius: 8px;
+    background: rgba(17,17,24,.92); font-size: 11.5px; opacity: 0; transition: opacity .12s; pointer-events: none; }
+  .halo .label b { color: var(--c); }
+  .halo .shell:hover .label:not(:empty) { opacity: 1; }
+
+  /* ---- F. Mini: the deck's eight keys as tiles, legible at the size of a widget */
+  .mini { left: 24px; bottom: 30px; z-index: 20; }
+  .mini .shell { width: 300px; padding: 8px; border-radius: 16px; display: grid; gap: 6px; }
+  .mini .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .mini .cell { height: 58px; border-radius: 10px; padding: 5px 6px; display: grid; align-content: space-between; position: relative; overflow: hidden; cursor: pointer;
+    background-color: color-mix(in srgb, var(--c) 16%, #111118); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent);
+    transition: transform .18s cubic-bezier(.2,.8,.2,1), box-shadow .18s ease, background-color .18s ease; }
+  .mini .cell:hover { transform: translateY(-2px) scale(1.05); z-index: 1; background-color: color-mix(in srgb, var(--c) 28%, #111118);
+    box-shadow: inset 0 0 0 1.5px var(--c), 0 8px 18px color-mix(in srgb, var(--c) 35%, transparent); }
+  .mini .cell:active { transform: scale(.97); transition-duration: .08s; }
+  .mini .cell .tag { font: 700 7.5px ui-monospace, monospace; letter-spacing: .05em; color: var(--c); text-transform: uppercase; white-space: nowrap; overflow: hidden; }
+  .mini .cell .big { font: 800 15px/1 ui-monospace, monospace; color: var(--c); }
+  .mini .cell .big .icon { width: 26px; height: 26px; display: block; }
+  .mini .cell .title { font-weight: 700; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini .cell .progress { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--c); }
+  .mini .status { font-size: 10.5px; color: #7f849c; padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .note { width: 1280px; margin: 0 auto 30px; color: #9399b2; font-size: 12.5px; }
+  .note b { color: #cdd6f4; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <b>Skins, round 2</b>
+  <button data-skin="all" class="on">All</button>
+  <button data-skin="island">Island</button>
+  <button data-skin="dock">Dock</button>
+  <button data-skin="rail">Rail</button>
+  <button data-skin="pills">Pills</button>
+  <button data-skin="halo">Halo</button>
+  <button data-skin="mini">Mini</button>
+  <span class="gap"></span>
+  <button data-deck="rex" class="on">Rex Deck</button>
+  <button data-deck="print">Print Deck</button>
+</div>
+
+<div class="screen" id="screen" data-skin="all">
+  <div class="menubar"><b></b><b>Rex</b><span>File</span><span>Edit</span><span>View</span><span class="spacer"></span><span>Wi-Fi</span><span>Tue 9 Dec 12:40</span></div>
+  <div class="notch"></div>
+  <div class="window" style="left:60px;top:120px;width:700px;height:470px">
+    <div class="tb"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+<pre>omp › Build the plugin and run the tests
+  ✓ tsc --noEmit
+  ✓ 16 tests passed
+
+claude-code › bytes-bolts
+  ? Allow rm -rf .preview [y/N]</pre>
+  </div>
+  <div class="window doc" style="left:520px;top:200px;width:520px;height:400px">
+    <div class="tb" style="background:#e9e5dc"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+    <p>Round 2: the keys come first, drawn from what they mean, not from the plugins' pictures. The screen is one optional status line.</p>
+  </div>
+
+  <div class="skin island"><div class="shell" data-island></div></div>
+  <div class="skin dock"><div class="shell glass" data-dock></div></div>
+  <div class="skin rail"><div class="shell glass" data-rail></div></div>
+  <div class="skin pills"><div class="shell glass" data-pills></div></div>
+  <div class="skin halo"><div class="shell glass" data-halo></div></div>
+  <div class="skin mini"><div class="shell glass" data-mini></div></div>
+</div>
+
+<div class="note">
+  <b>Sample data</b> mirroring your decks (the states in their README previews). Each key is drawn from what it means: a tone (working, done, needs you, failed, idle…), a glyph or value, a name and a state.
+  <b>Hover:</b> Island opens, Dock magnifies upward without growing, Rail rows show their detail, Pills spell out every key, Halo names the segment you point at.
+</div>
+
+<script>
+// What each key means, as a plugin could describe it to Pocket Deck alongside its picture.
+const DECKS = {
+  rex: {
+    name: "REX DECK",
+    status: "Page 1 · rex-deck — Build plugin",
+    keys: [
+      { tag: "omp", title: "rex-deck", state: "WORKING", detail: "Build plugin", tone: "working", glyph: "»" },
+      { tag: "omp", title: "ignite", state: "DONE", detail: "Recap ready", tone: "done", glyph: "✓" },
+      { tag: "claude-code", title: "bytes-bolts", state: "NEEDS YOU", detail: "Approve rm -rf?", tone: "blocked", glyph: "!", blink: true },
+      { tag: "inbox", title: "Inbox", state: "3 WAITING", detail: "1 needs you · 1 failed · 1 done", tone: "blocked", glyph: "3", summary: true },
+      { tag: "slot 4", title: "Pin a pane", state: "EMPTY", detail: "Press to pin the focused pane", tone: "empty", glyph: "+" },
+      { tag: "omp", title: "home-dash", state: "IDLE", detail: "Room plan", tone: "idle", glyph: "–" },
+      { tag: "cargo", title: "cargo-build", state: "FAILED", detail: "exit 101", tone: "error", glyph: "✕" },
+      { tag: "actions", title: "Actions", state: "PRESS START", detail: "Continue, status, verify, zoom, stop", tone: "actions", glyph: "▶" }
+    ]
+  },
+  print: {
+    name: "PRINT DECK",
+    status: "P2 X1C 67% · nozzle 245° · bed 70° · chamber 41°",
+    keys: [
+      { tag: "p1 a1 mini", title: "A1 mini", state: "CLEAR PLATE", detail: "Finished 12:05", tone: "done", glyph: "✓", icon: { kind: "printer", part: "#d9dde3" } },
+      { tag: "p2 x1c", title: "X1C", state: "67%", detail: "Printing · ends 15:20 · 49 min", tone: "working", glyph: "67%", icon: { kind: "progress", value: .67, part: "#d9dde3" } },
+      { tag: "plate 2", title: "hex spool", state: "L 17/204", detail: "full_size_hex_spool", tone: "info", glyph: "▦", icon: { kind: "part", part: "#d9dde3" } },
+      { tag: "alerts", title: "Alerts", state: "1 WAITING", detail: "P1 finished: clear the plate", tone: "done", glyph: "1", summary: true },
+      { tag: "a1", title: "PETG HF", state: "FEEDING", detail: "White · 62% left", tone: "working", glyph: "62%", icon: { kind: "spool", color: "#d9dde3", level: .62 } },
+      { tag: "a2", title: "PLA Basic", state: "85%", detail: "Red", tone: "idle", glyph: "85%", icon: { kind: "spool", color: "#d32f2f", level: .85 } },
+      { tag: "a3", title: "PLA Basic", state: "—", detail: "Black · amount unknown", tone: "idle", glyph: "?", icon: { kind: "spool", color: "#26262e", level: null } },
+      { tag: "a4", title: "PLA Matte", state: "14%", detail: "Grey", tone: "idle", glyph: "14%", icon: { kind: "spool", color: "#9e9e9e", level: .14 } }
+    ]
+  }
+};
+const URGENCY = ["blocked", "error", "done", "working", "actions", "info", "idle", "off", "empty"];
+let deck = DECKS.rex;
+const $ = (selector) => document.querySelector(selector);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const toned = (node, key) => {
+  node.dataset.tone = key.tone;
+  if (key.blink) node.classList.add("blink");
+  return node;
+};
+function tile(key) {
+  const node = toned(el("div", { className: "tile" }, key.icon ? icon(key.icon) : el("span", { className: "glyph", textContent: key.glyph })), key);
+  if (key.progress) node.append(el("span", { className: "progress", style: `width:${key.progress * 100}%` }));
+  return node;
+}
+
+// ---- Icons, drawn in a 40 × 40 box; the tile's tone colour is currentColor.
+/** The part on the plate (here the hex spool), drawn as a small isometric solid in its filament's colour. */
+function partSvg(color, x, y, scale) {
+  const faces = [
+    ["-13,-5 -6.5,1.2 -6.5,11.2 -13,5", .45],
+    ["-6.5,1.2 6.5,1.2 6.5,11.2 -6.5,11.2", .28],
+    ["6.5,1.2 13,-5 13,5 6.5,11.2", .16]
+  ].map(([points, shade]) => `<polygon points="${points}" fill="${color}"/><polygon points="${points}" fill="rgba(0,0,0,${shade})"/>`).join("");
+  return `<g transform="translate(${x} ${y}) scale(${scale})">${faces}
+    <polygon points="13,-5 6.5,1.2 -6.5,1.2 -13,-5 -6.5,-11.2 6.5,-11.2" fill="${color}" stroke="rgba(255,255,255,.5)" stroke-width=".8"/>
+    <ellipse cx="0" cy="-5" rx="5" ry="2.8" fill="#14141c"/></g>`;
+}
+function icon(spec) {
+  let body = "";
+  if (spec.kind === "part") body = partSvg(spec.part, 20, 20, 1.15);
+  if (spec.kind === "progress") {
+    const r = 17, length = 2 * Math.PI * r;
+    body = `<circle cx="20" cy="20" r="${r}" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="3.5"/>
+      <circle cx="20" cy="20" r="${r}" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"
+        stroke-dasharray="${length * spec.value} ${length}" transform="rotate(-90 20 20)"/>${partSvg(spec.part, 20, 20, .66)}`;
+  }
+  if (spec.kind === "printer") {
+    body = `<rect x="5" y="5" width="30" height="30" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+      <line x1="5" y1="12" x2="35" y2="12" stroke="currentColor" stroke-width="2"/><rect x="16" y="9" width="8" height="6" rx="1" fill="currentColor"/>
+      <line x1="10" y1="31" x2="30" y2="31" stroke="currentColor" stroke-width="2"/>${partSvg(spec.part, 20, 25.5, .44)}`;
+  }
+  if (spec.kind === "spool") {
+    const known = spec.level !== null;
+    const radius = known ? 7.5 + 9 * spec.level : 16;
+    const turns = [];
+    for (let r = 9; r < radius - .5; r += 2.2) turns.push(`<circle cx="20" cy="20" r="${r}" fill="none" stroke="rgba(0,0,0,.2)" stroke-width=".6"/>`);
+    body = `<circle cx="20" cy="20" r="17.5" fill="rgba(255,255,255,.06)" stroke="rgba(255,255,255,.5)" stroke-width="1.4"/>
+      <circle cx="20" cy="20" r="${radius}" fill="${spec.color}" stroke="rgba(255,255,255,.28)" stroke-width=".8"${known ? "" : ` opacity=".55" stroke-dasharray="2 2"`}/>
+      ${turns.join("")}<circle cx="20" cy="20" r="6.5" fill="#181825" stroke="rgba(255,255,255,.55)" stroke-width="1.2"/>
+      ${known ? `<circle cx="20" cy="20" r="2" fill="rgba(255,255,255,.55)"/>` : `<text x="20" y="23.2" text-anchor="middle" font-size="9" font-weight="800" fill="#cdd6f4" font-family="ui-monospace, monospace">?</text>`}`;
+  }
+  const holder = document.createElement("span");
+  holder.innerHTML = `<svg class="icon" viewBox="0 0 40 40" aria-hidden="true">${body}</svg>`;
+  return holder.firstChild;
+}
+const ordered = () => [...deck.keys].sort((a, b) => URGENCY.indexOf(a.tone) - URGENCY.indexOf(b.tone));
+// What needs you: keys asking (needs you, failed, done), not the keys that summarise them (Inbox, Alerts).
+const LOUD = ["blocked", "error", "done"];
+const loud = (key) => !key.summary && LOUD.includes(key.tone);
+const waiting = () => deck.keys.filter(loud).length;
+
+// ---- A. Island
+function island() {
+  const top = ordered().find((key) => !key.summary);
+  const line = el("div", { className: "line" },
+    toned(el("span", { className: "headline", textContent: `${top.glyph}  ${top.title}` }), top),
+    el("span", { className: "what mono", textContent: top.state }),
+    el("span", { className: "dotrow" }, ...deck.keys.map((key) => toned(el("i"), key))));
+  const grid = el("div", { className: "grid" }, ...deck.keys.map((key) => {
+    const cell = toned(el("div", { className: `cell${key.icon ? " has-icon" : ""}` },
+      el("span", { className: "tag", textContent: key.tag }),
+      el("span", { className: "title", textContent: key.title }),
+      el("span", { className: "state", textContent: key.state })), key);
+    if (key.icon) cell.append(icon(key.icon));
+    return cell;
+  }));
+  $("[data-island]").replaceChildren(line, grid, el("div", { className: "status", textContent: deck.status }));
+}
+
+// ---- B. Dock: the bar never grows; keys scale up out of it, their neighbours a little less
+function dock() {
+  const slots = deck.keys.map((key) => el("div", { className: "slot" }, tile(key)));
+  const bubble = el("div", { className: "bubble" });
+  const status = el("div", { className: "status" }, el("b", { textContent: deck.name }), deck.status);
+  const shell = $("[data-dock]");
+  shell.replaceChildren(...slots, el("span", { className: "sep" }), status, bubble);
+  shell.onmousemove = (event) => {
+    let nearest = null;
+    slots.forEach((slot, index) => {
+      const box = slot.getBoundingClientRect();
+      const distance = Math.abs(event.clientX - (box.left + box.width / 2));
+      const scale = 1 + 1.25 * Math.max(0, 1 - distance / 120);
+      slot.style.width = `${42 * scale}px`;
+      slot.firstChild.style.transform = `scale(${scale})`;
+      if (!nearest || distance < nearest.distance) nearest = { distance, index, box };
+    });
+    const key = deck.keys[nearest.index];
+    const shellBox = shell.getBoundingClientRect();
+    bubble.dataset.tone = key.tone;
+    bubble.replaceChildren(el("b", { textContent: key.title }), ` · ${key.state} · ${key.detail}`);
+    bubble.style.left = `${nearest.box.left + nearest.box.width / 2 - shellBox.left}px`;
+  };
+  shell.onmouseleave = () => slots.forEach((slot) => { slot.style.width = ""; slot.firstChild.style.transform = ""; });
+}
+
+// ---- C. Rail
+function rail() {
+  $("[data-rail]").replaceChildren(
+    el("div", { className: "head" }, el("span", { textContent: deck.name }), el("span", { textContent: waiting() ? `${waiting()} NEED YOU` : "ALL CLEAR" })),
+    ...deck.keys.map((key) => toned(el("div", { className: "row" },
+      tile(key), el("span", { className: "title", textContent: key.title }), el("span", { className: "state", textContent: key.state }),
+      el("span", { className: "detail" }, el("span", { textContent: key.detail }))), key)),
+    el("div", { className: "foot", textContent: deck.status }));
+}
+
+// ---- D. Pills: needs-you and failed keys spelled out; the rest are dots until you point
+function pills() {
+  $("[data-pills]").replaceChildren(...ordered().map((key) => {
+    if (loud(key)) return toned(el("span", { className: "pill" }, el("span", { className: "glyph", textContent: key.glyph }), key.title), key);
+    return toned(el("span", { className: "dot" }, el("span", { textContent: key.title })), key);
+  }));
+}
+
+// ---- E. Halo: eight arcs; the middle counts what needs you
+function halo() {
+  const size = 96, r = 40, c = size / 2;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
+  const label = el("div", { className: "label" });
+  const lift = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  lift.setAttribute("class", "lift");
+  lift.setAttribute("fill", "none");
+  lift.setAttribute("stroke-linecap", "round");
+  lift.style.stroke = "var(--c)";
+  deck.keys.forEach((key, index) => {
+    const gap = 0.12;
+    const a0 = (index / 8) * 2 * Math.PI - Math.PI / 2 + gap / 2;
+    const a1 = ((index + 1) / 8) * 2 * Math.PI - Math.PI / 2 - gap / 2;
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", `M ${c + r * Math.cos(a0)} ${c + r * Math.sin(a0)} A ${r} ${r} 0 0 1 ${c + r * Math.cos(a1)} ${c + r * Math.sin(a1)}`);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke-width", "11");
+    path.setAttribute("stroke-linecap", "round");
+    path.dataset.tone = key.tone;
+    path.style.stroke = "var(--c)";
+    if (key.blink) path.classList.add("blink");
+    path.addEventListener("mouseenter", () => {
+      label.dataset.tone = key.tone;
+      label.replaceChildren(el("b", { textContent: key.title }), ` · ${key.state}`);
+      lift.setAttribute("d", path.getAttribute("d"));
+      lift.dataset.tone = key.tone;
+      lift.style.strokeWidth = "11px";
+      lift.getBoundingClientRect();
+      lift.classList.add("on");
+      lift.style.strokeWidth = "16px";
+    });
+    path.addEventListener("mouseleave", () => { label.replaceChildren(); lift.classList.remove("on"); });
+    svg.append(path);
+  });
+  svg.append(lift);
+  const count = waiting();
+  const first = ordered().find(loud);
+  const core = el("div", { className: "core" }, toned(el("b", { textContent: String(count) }), { tone: first ? first.tone : "done" }), el("span", { textContent: count ? "NEED YOU" : "CLEAR" }));
+  core.firstChild.style.color = "var(--c)";
+  $("[data-halo]").replaceChildren(svg, core, label);
+}
+
+// ---- F. Mini
+function mini() {
+  $("[data-mini]").replaceChildren(
+    el("div", { className: "grid" }, ...deck.keys.map((key) => {
+      const cell = toned(el("div", { className: "cell" },
+        el("span", { className: "tag", textContent: key.tag }),
+        el("span", { className: "big" }, key.icon ? icon(key.icon) : key.glyph),
+        el("span", { className: "title", textContent: key.title })), key);
+      if (key.progress) cell.append(el("span", { className: "progress", style: `width:${key.progress * 100}%` }));
+      return cell;
+    })),
+    el("div", { className: "status", textContent: deck.status }));
+}
+
+function render() { island(); dock(); rail(); pills(); halo(); mini(); }
+
+for (const button of document.querySelectorAll(".bar button")) {
+  button.addEventListener("click", () => {
+    if (button.dataset.skin) {
+      $("#screen").dataset.skin = button.dataset.skin;
+      document.querySelectorAll("[data-skin]").forEach((other) => other.tagName === "BUTTON" && other.classList.toggle("on", other === button));
+    } else {
+      deck = DECKS[button.dataset.deck];
+      document.querySelectorAll("[data-deck]").forEach((other) => other.classList.toggle("on", other === button));
+      render();
+    }
+  });
+}
+
+function fitScreen() {
+  const scale = Math.min(1, (window.innerWidth - 12) / 1280);
+  for (const node of [$("#screen"), $(".note")]) node.style.zoom = String(scale);
+}
+addEventListener("resize", fitScreen);
+fitScreen();
+render();
+</script>
+</body>
+</html>

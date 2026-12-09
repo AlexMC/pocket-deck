@@ -1,0 +1,75 @@
+// Messages between the host and a panel UI, over the UI WebSocket. Shared by both sides.
+
+export type Size = "full" | "dash" | "keys" | "puck";
+export const SIZES: readonly Size[] = ["full", "dash", "keys", "puck"];
+
+/** What a dial does, as its plugin describes it (manifest TriggerDescription, or setTriggerDescription). */
+export type Trigger = { rotate?: string; push?: string; touch?: string; longTouch?: string };
+
+/** What a key means, as its plugin describes it under Pocket Deck: the skins draw keys from this. */
+export type Tone = "working" | "done" | "blocked" | "error" | "idle" | "empty" | "actions" | "off" | "info";
+export const TONES: readonly Tone[] = ["working", "done", "blocked", "error", "idle", "empty", "actions", "off", "info"];
+
+export type GlanceIcon =
+  | { kind: "part"; color?: string; image?: string }
+  | { kind: "progress"; value: number; color?: string; image?: string }
+  | { kind: "printer"; color?: string }
+  | { kind: "spool"; color: string; level: number | null };
+
+export type Glance = {
+  tag: string;
+  title: string;
+  state: string;
+  detail?: string;
+  tone: Tone;
+  glyph: string;
+  icon?: GlanceIcon;
+  /** Wants you right now. */
+  blink?: boolean;
+  /** Summarises other keys (an inbox): not itself counted as needing you. */
+  summary?: boolean;
+};
+
+/** A dial's part of the skins' status line. */
+export type DialGlance = { line: string };
+
+/** `glance` null: the plugin describes its keys, and this one shows nothing. Absent: it doesn't describe them. */
+export type KeyView = { image?: string; glance?: Glance | null };
+export type DialView = { canvas?: string; trigger: Trigger; present: boolean; glance?: DialGlance };
+
+export type ProfileView = {
+  id: string;
+  /** Short name for the tab, e.g. "REX DECK". */
+  title: string;
+  /** Something on the deck-attention bus belongs to this profile's plugin. */
+  attention: boolean;
+};
+
+export type Snapshot = {
+  /** False while the plugins rest (a Stream Deck+ is connected and no remote panel is). */
+  active: boolean;
+  profiles: ProfileView[];
+  current: string | null;
+  keys: KeyView[];
+  dials: DialView[];
+  /** Items waiting on the station's deck-attention bus, for the menu bar. */
+  attention: { count: number; urgent: boolean };
+};
+
+export type HostMessage =
+  | { type: "snapshot"; snapshot: Snapshot }
+  | { type: "key"; index: number; key: KeyView }
+  | { type: "dial"; index: number; dial: DialView }
+  | { type: "flash"; target: "key" | "dial"; index: number; kind: "alert" | "ok" };
+
+export type UiMessage =
+  | { type: "key"; index: number; down: boolean }
+  | { type: "dialRotate"; index: number; ticks: number }
+  | { type: "dialPress"; index: number; down: boolean }
+  | { type: "touch"; index: number; hold: boolean; x: number; y: number }
+  | { type: "profile"; id: string };
+
+export const KEY_COUNT = 8;
+export const DIAL_COUNT = 4;
+/** A WebSocket close code: the station doesn't recognise this Mac's token. */
+export const UNAUTHORIZED = 4401;

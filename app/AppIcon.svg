@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Pocket Deck: a little Stream Deck+, floating on glass. macOS icon grid: 824 × 824 squircle, centred. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b3566"/>
+      <stop offset=".55" stop-color="#1e1e3a"/>
+      <stop offset="1" stop-color="#111120"/>
+    </linearGradient>
+    <radialGradient id="aura" cx=".5" cy=".42" r=".55">
+      <stop offset="0" stop-color="#cba6f7" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#cba6f7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2a36"/>
+      <stop offset="1" stop-color="#121218"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".22"/>
+      <stop offset=".45" stop-color="#fff" stop-opacity=".04"/>
+      <stop offset=".46" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="strip" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1f3a5c"/>
+      <stop offset=".6" stop-color="#0b0b14"/>
+    </linearGradient>
+    <radialGradient id="knob" cx=".38" cy=".3" r=".75">
+      <stop offset="0" stop-color="#4a4a58"/>
+      <stop offset="1" stop-color="#15151c"/>
+    </radialGradient>
+    <filter id="float" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="34" stdDeviation="30" flood-color="#000" flood-opacity=".55"/>
+    </filter>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="9" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="squircle"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+
+  <!-- The tile -->
+  <g clip-path="url(#squircle)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#tile)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#aura)"/>
+    <!-- faint scanlines, the arcade's LCD -->
+    <g opacity=".07" stroke="#fff" stroke-width="2">
+      <path d="M100 160H924M100 200H924M100 240H924M100 280H924M100 320H924M100 360H924M100 400H924M100 440H924M100 480H924M100 520H924M100 560H924M100 600H924M100 640H924M100 680H924M100 720H924M100 760H924M100 800H924M100 840H924M100 880H924"/>
+    </g>
+  </g>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185" fill="none" stroke="#fff" stroke-opacity=".14" stroke-width="3"/>
+
+  <!-- The deck, tilted a little, floating -->
+  <g transform="rotate(-7 512 520)" filter="url(#float)">
+    <rect x="196" y="262" width="632" height="520" rx="56" fill="url(#body)" stroke="#ffffff" stroke-opacity=".14" stroke-width="3"/>
+
+    <!-- 8 keys -->
+    <g filter="url(#glow)">
+      <rect x="252" y="304" width="112" height="112" rx="18" fill="#89b4fa"/>
+      <rect x="384" y="304" width="112" height="112" rx="18" fill="#a6e3a1"/>
+      <rect x="516" y="304" width="112" height="112" rx="18" fill="#f9e2af"/>
+      <rect x="648" y="304" width="112" height="112" rx="18" fill="#cba6f7"/>
+      <rect x="252" y="436" width="112" height="112" rx="18" fill="#313244"/>
+      <rect x="384" y="436" width="112" height="112" rx="18" fill="#f38ba8"/>
+      <rect x="516" y="436" width="112" height="112" rx="18" fill="#94e2d5"/>
+      <rect x="648" y="436" width="112" height="112" rx="18" fill="#fab387"/>
+    </g>
+    <!-- key glyphs, pixel style -->
+    <g fill="#11111b">
+      <!-- check, on a 7 × 5 pixel grid -->
+      <rect x="468" y="333" width="11" height="11"/><rect x="457" y="344" width="11" height="11"/>
+      <rect x="402" y="355" width="11" height="11"/><rect x="446" y="355" width="11" height="11"/>
+      <rect x="413" y="366" width="11" height="11"/><rect x="435" y="366" width="11" height="11"/>
+      <rect x="424" y="377" width="11" height="11"/>
+      <!-- ! -->
+      <rect x="566" y="330" width="12" height="40"/><rect x="566" y="380" width="12" height="12"/>
+      <!-- the Inbox's count, 3, on a 5 × 7 grid -->
+      <rect x="679" y="325" width="40" height="10"/><rect x="719" y="335" width="10" height="20"/>
+      <rect x="689" y="355" width="30" height="10"/><rect x="719" y="365" width="10" height="20"/>
+      <rect x="679" y="385" width="40" height="10"/>
+      <!-- ✕, on a 5 × 5 grid -->
+      <rect x="410" y="462" width="12" height="12"/><rect x="458" y="462" width="12" height="12"/>
+      <rect x="422" y="474" width="12" height="12"/><rect x="446" y="474" width="12" height="12"/>
+      <rect x="434" y="486" width="12" height="12"/>
+      <rect x="422" y="498" width="12" height="12"/><rect x="446" y="498" width="12" height="12"/>
+      <rect x="410" y="510" width="12" height="12"/><rect x="458" y="510" width="12" height="12"/>
+    </g>
+    <!-- a play arrow on the blue key, + on the empty one -->
+    <path d="M296 336v48l36-24z" fill="#11111b"/>
+    <path d="M302 492h16v-16h12v16h16v12h-16v16h-12v-16h-16z" fill="#6c7086"/>
+
+    <!-- The touch strip, with Rex's pixel dino -->
+    <rect x="236" y="572" width="552" height="86" rx="14" fill="url(#strip)" stroke="#ffffff" stroke-opacity=".1" stroke-width="2"/>
+    <rect x="262" y="626" width="150" height="10" rx="3" fill="#89b4fa"/>
+    <rect x="262" y="626" width="220" height="10" rx="3" fill="#89b4fa" opacity=".3"/>
+    <g fill="#bac2de" transform="translate(700 584)">
+      <path d="M24 0h36v8h4v20h-20v4h12v6h-12v8h8v6h-8v12h-4v-4h-4v4h-4v12h-6v-8h-4v4h-4v-8h-4v-8h-4v-4h-4v-4h-4v-14h6v8h4v4h4v-4h4v-4h4v-4h4v-24z"/>
+      <rect x="32" y="6" width="5" height="5" fill="#11111b"/>
+    </g>
+
+    <!-- Four dials -->
+    <g>
+      <circle cx="300" cy="718" r="30" fill="url(#knob)" stroke="#000" stroke-opacity=".5" stroke-width="2"/>
+      <circle cx="436" cy="718" r="30" fill="url(#knob)" stroke="#000" stroke-opacity=".5" stroke-width="2"/>
+      <circle cx="572" cy="718" r="30" fill="url(#knob)" stroke="#000" stroke-opacity=".5" stroke-width="2"/>
+      <circle cx="708" cy="718" r="30" fill="url(#knob)" stroke="#000" stroke-opacity=".5" stroke-width="2"/>
+      <g stroke="#cdd6f4" stroke-width="6" stroke-linecap="round">
+        <path d="M300 694v14"/><path d="M436 694v14"/><path d="M572 694v14"/><path d="M708 694v14"/>
+      </g>
+    </g>
+
+    <!-- glass sheen over the whole deck -->
+    <rect x="196" y="262" width="632" height="520" rx="56" fill="url(#sheen)"/>
+  </g>
+</svg>

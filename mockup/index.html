@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pocket Deck: mockup</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 13px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif;
+    color: #e6e6ee;
+    background: #0a0b12;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  /* ---- A pretend desktop, so the panel is seen floating over real work ---- */
+  .desktop {
+    position: relative;
+    height: 720px;
+    overflow: hidden;
+    background:
+      radial-gradient(70% 60% at 85% 10%, rgba(203, 166, 247, .35), transparent 60%),
+      radial-gradient(80% 70% at 10% 100%, rgba(137, 180, 250, .28), transparent 60%),
+      linear-gradient(160deg, #1d1838 0%, #121428 50%, #0a0b12 100%);
+  }
+  .menubar {
+    height: 28px; display: flex; align-items: center; gap: 18px; padding: 0 14px;
+    background: rgba(18, 18, 28, .5); backdrop-filter: blur(24px); font-size: 13px;
+  }
+  .menubar b { font-weight: 600; }
+  .menubar .spacer { flex: 1; }
+  .menubar .extra {
+    display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px;
+    background: rgba(255, 255, 255, .14);
+  }
+  .count {
+    font: 700 10px ui-monospace, "SF Mono", monospace; color: #1e1e2e; background: #f9e2af;
+    border-radius: 8px; padding: 0 5px;
+  }
+  .terminal {
+    position: absolute; left: 48px; top: 64px; width: 720px; height: 470px;
+    border-radius: 12px; background: rgba(20, 20, 30, .92);
+    border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 24px 60px rgba(0, 0, 0, .5);
+  }
+  .terminal .bar { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; color: #8a8aa0; }
+  .light { width: 12px; height: 12px; border-radius: 50%; }
+  .terminal pre { margin: 0; padding: 8px 18px; font: 12px/1.6 ui-monospace, "SF Mono", Menlo, monospace; color: #a6adc8; }
+  .terminal .y { color: #f9e2af; } .terminal .g { color: #a6e3a1; } .terminal .b { color: #89b4fa; }
+
+  /* ---- The panel: one hardware face, four sizes ---- */
+  .panel {
+    position: absolute; right: 40px; top: 70px;
+    background: linear-gradient(180deg, #1a1a21 0%, #0f0f14 100%);
+    border-radius: 26px;
+    border: 1px solid rgba(255, 255, 255, .09);
+    box-shadow: 0 30px 80px rgba(0, 0, 0, .6), 0 2px 0 rgba(255, 255, 255, .04) inset;
+    overflow: hidden;
+    transition: width .38s cubic-bezier(.2, .9, .2, 1), height .38s cubic-bezier(.2, .9, .2, 1), border-radius .38s;
+    user-select: none;
+  }
+  .panel.static { position: relative; right: auto; top: auto; transition: none; }
+  .inner { position: absolute; left: 0; top: 0; padding: 8px 16px 16px; animation: fade .3s ease; }
+  @keyframes fade { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: none; } }
+
+  .chrome { height: 26px; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .grip { width: 34px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, .14); margin: 0 auto; }
+  .tabs { display: flex; padding: 2px; border-radius: 8px; background: rgba(255, 255, 255, .06); }
+  .tabs button, .sizes button {
+    all: unset; cursor: pointer; padding: 2px 9px; border-radius: 6px;
+    font: 600 10px/16px ui-monospace, "SF Mono", monospace; letter-spacing: .06em; color: #8b8ba0;
+  }
+  .tabs button.on { background: rgba(255, 255, 255, .14); color: #f0f0f6; }
+  .tabs .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #f9e2af; margin-left: 5px; vertical-align: 1px; }
+  .chrome .spacer { flex: 1; }
+  .sizes { display: flex; gap: 2px; }
+  .sizes button { padding: 2px 4px; display: grid; place-items: center; }
+  .sizes button.on { background: rgba(255, 255, 255, .14); }
+  .sizes svg { display: block; }
+
+  .crop { position: relative; overflow: hidden; }
+  .crop img { position: absolute; display: block; pointer-events: none; }
+  .keys { margin: 0 auto; border-radius: 8px; }
+  .strip { border-radius: 10px; background: #000; box-shadow: 0 0 0 1px rgba(255, 255, 255, .06); }
+  .hit { position: absolute; cursor: pointer; border-radius: 10px; }
+  .hit:active { background: rgba(255, 255, 255, .12); transform: scale(.97); }
+
+  /* Each quarter of the strip is its dial: scroll over it to turn, click it to touch. */
+  .stripwrap { position: relative; }
+  .zones { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, 1fr); border-radius: 10px; overflow: hidden; }
+  .zone { position: relative; cursor: pointer; transition: background .15s; }
+  .zone:hover { background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+  .zone:active { background: rgba(255, 255, 255, .12); }
+  .flash {
+    position: absolute; top: 6px; padding: 1px 7px; border-radius: 6px; background: rgba(0, 0, 0, .7);
+    font: 700 11px ui-monospace, "SF Mono", monospace; color: #f9e2af; animation: flash .7s forwards; pointer-events: none;
+  }
+  @keyframes flash { 0% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(-6px); } }
+
+  /* A dial, flattened: one tick per arrow click, press in the middle, its job written on it. */
+  .caps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 10px; }
+  .cap {
+    display: flex; align-items: center; height: 30px; border-radius: 15px; overflow: hidden;
+    background: linear-gradient(#25252e, #17171e);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, .08) inset, 0 4px 10px rgba(0, 0, 0, .55);
+  }
+  .cap button { all: unset; cursor: pointer; height: 100%; display: grid; place-items: center; }
+  .cap .step { width: 30px; font-size: 16px; color: #9399b2; transition: background .12s, color .12s; }
+  .cap .step:hover { color: #fff; background: rgba(255, 255, 255, .07); }
+  .cap .step:active { background: rgba(255, 255, 255, .14); }
+  .cap .push {
+    flex: 1; min-width: 0; padding: 0 4px; color: #cdd6f4;
+    font: 600 10px ui-monospace, "SF Mono", monospace; letter-spacing: .06em;
+    border-left: 1px solid rgba(255, 255, 255, .06); border-right: 1px solid rgba(255, 255, 255, .06);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .cap .push:hover { background: rgba(255, 255, 255, .06); }
+  .cap .push.down { background: rgba(255, 255, 255, .14); }
+  .cap .push.held { background: rgba(249, 226, 175, .2); color: #f9e2af; }
+  .cap.norotate .step { visibility: hidden; }
+  .hint { height: 16px; margin-top: 8px; text-align: center; font: 11px ui-monospace, "SF Mono", monospace; color: #7f849c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint b { color: #cdd6f4; font-weight: 600; }
+
+  /* Puck: one key, always on top */
+  .puck .inner { padding: 10px; }
+  .puck .expand {
+    position: absolute; right: 8px; top: 8px; width: 18px; height: 18px; border-radius: 50%;
+    background: rgba(255, 255, 255, .16); display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity .2s;
+  }
+  .puck:hover .expand, .static.puck .expand { opacity: 1; }
+
+  .tip {
+    position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+    padding: 6px 12px; border-radius: 8px; background: rgba(0, 0, 0, .55); color: #cdd6f4;
+    font: 11px ui-monospace, "SF Mono", monospace; opacity: 0; transition: opacity .25s;
+  }
+  .tip.show { opacity: 1; }
+
+  /* ---- Sheet: every size side by side ---- */
+  .sheet { padding: 36px 48px 56px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 32px 0 12px; color: #cdd6f4; }
+  p.lead { margin: 0; color: #9399b2; max-width: 760px; }
+  .sizes-row { display: flex; gap: 28px; align-items: flex-end; flex-wrap: wrap; }
+  figure { margin: 0; }
+  figcaption { margin-top: 10px; color: #9399b2; font-size: 12px; max-width: 600px; }
+  figcaption b { color: #e6e6ee; }
+  table { border-collapse: collapse; font-size: 12.5px; }
+  td, th { text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid rgba(255, 255, 255, .07); vertical-align: top; }
+  th { color: #9399b2; font-weight: 500; }
+  kbd { font: 11px ui-monospace, "SF Mono", monospace; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .1); }
+</style>
+</head>
+<body>
+
+<section class="desktop" id="desktop">
+  <div class="menubar">
+    <b></b><b>Rex</b><span>File</span><span>Edit</span><span>View</span><span>Window</span>
+    <span class="spacer"></span>
+    <span class="extra mono"><svg width="14" height="12" viewBox="0 0 14 12"><rect x=".5" y=".5" width="13" height="11" rx="2.5" fill="none" stroke="currentColor"/><rect x="3" y="3" width="2" height="2" fill="currentColor"/><rect x="6" y="3" width="2" height="2" fill="currentColor"/><rect x="9" y="3" width="2" height="2" fill="currentColor"/><rect x="3" y="7" width="8" height="2" rx="1" fill="currentColor"/></svg><span class="count" id="menuCount">4</span></span>
+    <span>Wi-Fi</span><span>Mon 9 Dec 16:20</span>
+  </div>
+  <div class="terminal">
+    <div class="bar"><span class="light" style="background:#ff5f57"></span><span class="light" style="background:#febc2e"></span><span class="light" style="background:#28c840"></span><span style="margin-left:10px">rex-deck · omp</span></div>
+<pre><span class="b">omp</span> › Build the plugin and run the tests
+
+  Building rex-deck…
+  <span class="g">✓</span> tsc --noEmit
+  <span class="g">✓</span> 16 tests passed
+
+<span class="b">claude-code</span> › bytes-bolts
+  <span class="y">? Allow</span> rm -rf .preview  <span class="y">[y/N]</span>
+
+<span class="b">cargo</span> › cargo-build
+  error[E0308]: mismatched types
+  exit 101</pre>
+  </div>
+  <div class="panel" id="live"></div>
+  <div class="tip" id="tip"></div>
+</section>
+
+<section class="sheet">
+  <h1>Pocket Deck: your Stream Deck+ in a window</h1>
+  <p class="lead">A native macOS panel that floats above every window and app, on every Space, without taking focus from the app you're working in. The keys, strip and dials are the plugins' own drawings, as on the hardware. Collapse it to the part you need; the hardware's controls map to the mouse and keyboard.</p>
+
+  <h2>Four sizes</h2>
+  <div class="sizes-row" id="sheetRow"></div>
+
+  <h2>Hardware → Mac</h2>
+  <table>
+    <tr><th>On the Stream Deck+</th><th>In the window</th><th>Keyboard (panel hotkey held)</th></tr>
+    <tr><td>Press a key</td><td>Click it</td><td><kbd>1</kbd>–<kbd>8</kbd></td></tr>
+    <tr><td>Hold a key</td><td>Click and hold (the plugin times it, as on the deck)</td><td>Hold <kbd>1</kbd>–<kbd>8</kbd></td></tr>
+    <tr><td>Turn a dial</td><td>Scroll over its quarter of the strip or its control (scrolling adds up to whole ticks, so a trackpad doesn't overshoot); or click <kbd>‹</kbd> <kbd>›</kbd>, one tick each, and hold to repeat</td><td><kbd>←</kbd> <kbd>→</kbd> over a quarter</td></tr>
+    <tr><td>Press or hold a dial</td><td>Click or hold the middle of its control, where its job is written</td><td><kbd>Return</kbd> over a quarter</td></tr>
+    <tr><td>Tap or long-touch the strip</td><td>Click or hold the strip itself</td><td></td></tr>
+    <tr><td>Switch profile</td><td>The tabs at the top: Rex Deck, Print Deck</td><td><kbd>⌃⌥←</kbd> <kbd>⌃⌥→</kbd></td></tr>
+    <tr><td>(none)</td><td>Show or hide the panel</td><td><kbd>⌃⌥Space</kbd></td></tr>
+  </table>
+</section>
+
+<script>
+const S = 0.7;
+/** Each dial's job, as the plugins describe it (manifest TriggerDescription; per dial via setTriggerDescription). */
+const DECKS = {
+  rex: {
+    tab: "REX",
+    views: { home: "rex-home", inbox: "rex-inbox", pages: "rex-pages", actions: "rex-actions" },
+    keys: { 3: "inbox", 7: "actions" },
+    dials: { 0: "pages", 1: "inbox" },
+    turns: { 0: "pages" },
+    touches: {},
+    caps: [
+      { name: "PAGE", turn: "switch page or Inbox item", press: "page one · hold: go back" },
+      { name: "OPEN", press: "open the selected Inbox pane" },
+      { name: "RECENT", turn: "preview recent panes", press: "focus the previewed pane" },
+      { name: "SETTINGS", turn: "browse settings", press: "open, edit, finish", touch: "wake the dino" },
+    ],
+    alert: true
+  },
+  print: {
+    tab: "PRINT",
+    views: { home: "print-home", both: "print-both", controls: "print-controls", clear: "print-clear" },
+    keys: { 1: "controls", 3: "clear" },
+    dials: { 0: "both" },
+    turns: {},
+    touches: { 0: "both", 1: "both", 2: "both", 3: "both" },
+    caps: [
+      { name: "PRINTER", turn: "choose the printer", press: "one printer or both · hold: go back" },
+      { name: "NOZZLE", turn: "nozzle target °C", press: "heater off", touch: "one printer or both" },
+      { name: "BED", turn: "bed target °C", press: "heater off", touch: "one printer or both" },
+      { name: "SPEED", turn: "print speed", press: "light", touch: "one printer or both" }
+    ],
+    alert: false
+  }
+};
+const IDLE_HINT = "Scroll over a quarter of the strip to turn its dial";
+// Decode every view up front, so switching views never shows an empty frame while an image loads.
+const preloaded = Object.values(DECKS).flatMap((deck) => Object.values(deck.views)).map((name) => {
+  const image = new Image();
+  image.src = `assets/${name}.png`;
+  image.decode().catch(() => {});
+  return image;
+});
+const SIZE_ICONS = {
+  full: '<svg width="16" height="12" viewBox="0 0 16 12"><rect x=".5" y=".5" width="15" height="11" rx="2" fill="none" stroke="#9aa" /><rect x="3" y="2.5" width="10" height="4" fill="#9aa"/><circle cx="4" cy="9" r="1.2" fill="#9aa"/><circle cx="8" cy="9" r="1.2" fill="#9aa"/><circle cx="12" cy="9" r="1.2" fill="#9aa"/></svg>',
+  dash: '<svg width="16" height="12" viewBox="0 0 16 12"><rect x=".5" y="2.5" width="15" height="7" rx="2" fill="none" stroke="#9aa"/><rect x="3" y="4.5" width="10" height="1.6" fill="#9aa"/><circle cx="5" cy="7.6" r=".9" fill="#9aa"/><circle cx="11" cy="7.6" r=".9" fill="#9aa"/></svg>',
+  keys: '<svg width="16" height="12" viewBox="0 0 16 12"><g fill="#9aa"><rect x="1" y="2" width="3" height="3"/><rect x="5" y="2" width="3" height="3"/><rect x="9" y="2" width="3" height="3"/><rect x="13" y="2" width="2" height="3"/><rect x="1" y="7" width="3" height="3"/><rect x="5" y="7" width="3" height="3"/><rect x="9" y="7" width="3" height="3"/><rect x="13" y="7" width="2" height="3"/></g></svg>',
+  puck: '<svg width="16" height="12" viewBox="0 0 16 12"><rect x="4.5" y="1.5" width="7" height="9" rx="2" fill="none" stroke="#9aa"/><rect x="6.5" y="4" width="3" height="4" fill="#9aa"/></svg>'
+};
+
+const KEYS_W = 624 * S, KEYS_H = 304 * S, STRIP_W = 800 * S, STRIP_H = 100 * S;
+const PAD_X = 16, CHROME = 34, BOTTOM = 16, DIALS = 64;
+const SIZES = {
+  full: { w: STRIP_W + PAD_X * 2, h: 8 + CHROME + KEYS_H + 12 + STRIP_H + DIALS + BOTTOM },
+  dash: { w: STRIP_W + PAD_X * 2, h: 8 + CHROME + STRIP_H + DIALS + BOTTOM },
+  keys: { w: KEYS_W + PAD_X * 2, h: 8 + CHROME + KEYS_H + BOTTOM },
+  puck: { w: 144 * 0.66 + 20, h: 144 * 0.66 + 20 }
+};
+
+function src(deck, view) { return `assets/${DECKS[deck].views[view]}.png`; }
+
+/** A window onto part of the 800×466 device face the plugins draw. */
+function crop(image, x, y, w, h, scale, cls = "") {
+  return `<div class="crop ${cls}" style="width:${w * scale}px;height:${h * scale}px">
+    <img src="${image}" style="width:${800 * scale}px;left:${-x * scale}px;top:${-y * scale}px"></div>`;
+}
+
+function chrome(state) {
+  const tabs = Object.entries(DECKS).map(([id, deck]) =>
+    `<button data-deck="${id}" class="${state.deck === id ? "on" : ""}">${deck.tab}${deck.alert && state.deck !== id ? '<span class="dot"></span>' : ""}</button>`).join("");
+  const sizes = ["full", "dash", "keys", "puck"].map((size) =>
+    `<button title="${size}" data-size="${size}" class="${state.size === size ? "on" : ""}">${SIZE_ICONS[size]}</button>`).join("");
+  return `<div class="chrome"><div class="tabs">${tabs}</div><span class="spacer"></span><div class="sizes">${sizes}</div></div>`;
+}
+
+function keysBlock(image) {
+  const hits = Array.from({ length: 8 }, (_, index) =>
+    `<div class="hit" data-key="${index}" style="left:${(index % 4) * 160 * S}px;top:${Math.floor(index / 4) * 160 * S}px;width:${144 * S}px;height:${144 * S}px"></div>`).join("");
+  return `<div style="position:relative;width:${KEYS_W}px;margin:0 auto">${crop(image, 88, 18, 624, 304, S, "keys")}${hits}</div>`;
+}
+
+function stripBlock(image, state) {
+  const zones = [0, 1, 2, 3].map((index) => `<div class="zone" data-zone="${index}"></div>`).join("");
+  const caps = DECKS[state.deck].caps.map((cap, index) => `
+    <div class="cap ${cap.turn ? "" : "norotate"}" data-zone="${index}">
+      <button class="step" data-step="-1">‹</button>
+      <button class="push" data-push="${index}">${cap.name}</button>
+      <button class="step" data-step="1">›</button>
+    </div>`).join("");
+  return `<div class="stripwrap">${crop(image, 0, 348, 800, 100, S, "strip")}<div class="zones">${zones}</div></div>
+    <div class="caps">${caps}</div><div class="hint">${IDLE_HINT}</div>`;
+}
+
+function render(el, state) {
+  const size = SIZES[state.size];
+  el.style.width = `${size.w}px`;
+  el.style.height = `${size.h}px`;
+  el.style.borderRadius = state.size === "puck" ? "24px" : "26px";
+  el.classList.toggle("puck", state.size === "puck");
+  const image = src(state.deck, state.view);
+  let body;
+  if (state.size === "puck") {
+    // The Inbox (Rex) or Alerts (Print) key: everything that waits on you, deck-attention included.
+    body = `${crop(image, 568, 18, 144, 144, 0.66)}<div class="expand" data-size="${state.last}" title="Expand">
+      <svg width="8" height="8" viewBox="0 0 8 8"><path d="M1 3V1h2M7 5v2H5M1 1l2.5 2.5M7 7 4.5 4.5" stroke="#fff" fill="none"/></svg></div>`;
+  } else {
+    body = chrome(state)
+      + (state.size !== "dash" ? keysBlock(image) : "")
+      + (state.size === "full" ? '<div style="height:12px"></div>' : "")
+      + (state.size !== "keys" ? stripBlock(image, state) : "");
+  }
+  el.innerHTML = `<div class="inner" style="width:${size.w}px">${body}</div>`;
+}
+
+// ---- The live panel on the desktop
+const live = document.getElementById("live");
+const tip = document.getElementById("tip");
+const state = { deck: "rex", view: "home", size: "full", last: "full" };
+let tipTimer;
+function say(text) {
+  tip.textContent = text;
+  tip.classList.add("show");
+  clearTimeout(tipTimer);
+  tipTimer = setTimeout(() => tip.classList.remove("show"), 1400);
+}
+const rerender = () => render(live, state);
+const toggle = (view) => { state.view = view && state.view !== view ? view : "home"; };
+
+/** One dial tick, as the host would send it: dialRotate with ticks ±1. */
+function turn(index, ticks) {
+  if (!DECKS[state.deck].caps[index].turn) return;
+  const view = DECKS[state.deck].turns[index];
+  if (view && state.view !== view) { state.view = view; rerender(); }
+  const zone = live.querySelector(`.zone[data-zone="${index}"]`);
+  const chip = document.createElement("span");
+  chip.className = "flash";
+  chip.style[ticks > 0 ? "right" : "left"] = "8px";
+  chip.textContent = ticks > 0 ? "+1 ›" : "‹ −1";
+  zone?.append(chip);
+  setTimeout(() => chip.remove(), 700);
+  say(`dialRotate · dial ${index + 1} · ticks ${ticks > 0 ? "+1" : "−1"}`);
+}
+
+function showHint(index) {
+  const hint = live.querySelector(".hint");
+  if (!hint) return;
+  const cap = index === null ? null : DECKS[state.deck].caps[index];
+  hint.innerHTML = !cap ? IDLE_HINT : [
+    `<b>DIAL ${index + 1}</b>`,
+    cap.turn && `turn: ${cap.turn}`,
+    `press: ${cap.press}`,
+    cap.touch && `tap: ${cap.touch}`
+  ].filter(Boolean).join(" · ");
+}
+
+let hovered = null;
+live.addEventListener("pointerover", (event) => {
+  const zone = event.target.closest("[data-zone]");
+  hovered = zone ? Number(zone.dataset.zone) : null;
+  showHint(hovered);
+});
+live.addEventListener("pointerleave", () => { hovered = null; showHint(null); });
+addEventListener("keydown", (event) => {
+  if (hovered === null) return;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); turn(hovered, event.key === "ArrowRight" ? 1 : -1); }
+  if (event.key === "Enter") { toggle(DECKS[state.deck].dials[hovered]); rerender(); say(`dialDown / dialUp · dial ${hovered + 1}`); }
+});
+
+// Arrows tick on press and repeat while held, like turning a dial steadily.
+let repeat;
+let pressStart = 0;
+let holdTimer;
+live.addEventListener("pointerdown", (event) => {
+  const step = event.target.closest("[data-step]");
+  if (step) {
+    const index = Number(step.closest("[data-zone]").dataset.zone);
+    const ticks = Number(step.dataset.step);
+    turn(index, ticks);
+    repeat = setTimeout(function again() { turn(index, ticks); repeat = setTimeout(again, 90); }, 420);
+    return;
+  }
+  const push = event.target.closest("[data-push]");
+  if (push) {
+    pressStart = performance.now();
+    push.classList.add("down");
+    holdTimer = setTimeout(() => push.classList.add("held"), 500);
+  }
+});
+addEventListener("pointerup", () => {
+  clearTimeout(repeat);
+  clearTimeout(holdTimer);
+});
+
+live.addEventListener("click", (event) => {
+  const target = event.target.closest("[data-deck],[data-size],[data-key],[data-push],[data-step],.zone");
+  if (!target) {
+    if (state.size === "puck") { state.size = state.last; rerender(); }
+    return;
+  }
+  const { deck, size, key, push } = target.dataset;
+  if (target.dataset.step) return;
+  if (deck) { state.deck = deck; state.view = "home"; say(`switchToProfile → ${DECKS[deck].tab}`); }
+  if (size) { if (size !== "puck") state.last = size; state.size = size; }
+  if (key !== undefined) { toggle(DECKS[state.deck].keys[key]); say(`keyDown / keyUp · key ${Number(key) + 1}`); }
+  if (push !== undefined) {
+    const held = performance.now() - pressStart;
+    toggle(DECKS[state.deck].dials[push]);
+    say(`dialDown / dialUp · dial ${Number(push) + 1}${held >= 500 ? ` · held ${Math.round(held)} ms` : ""}`);
+  }
+  if (target.classList.contains("zone")) {
+    const index = Number(target.dataset.zone);
+    toggle(DECKS[state.deck].touches[index]);
+    say(`touchTap · dial ${index + 1}`);
+  }
+  rerender();
+  showHint(hovered);
+});
+
+// Scrolling adds up to whole ticks, so a trackpad's stream of small deltas turns the dial steadily.
+const TICK_PX = 36;
+const accumulated = [0, 0, 0, 0];
+let settle;
+live.addEventListener("wheel", (event) => {
+  const zone = event.target.closest("[data-zone]");
+  if (!zone) return;
+  event.preventDefault();
+  const index = Number(zone.dataset.zone);
+  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  accumulated[index] += event.deltaMode === 1 ? delta * TICK_PX : delta;
+  while (Math.abs(accumulated[index]) >= TICK_PX) {
+    const ticks = Math.sign(accumulated[index]);
+    accumulated[index] -= ticks * TICK_PX;
+    turn(index, ticks);
+  }
+  clearTimeout(settle);
+  settle = setTimeout(() => accumulated.fill(0), 250);
+}, { passive: false });
+rerender();
+
+// ---- The sheet: every size, side by side
+const row = document.getElementById("sheetRow");
+const examples = [
+  { size: "full", deck: "rex", view: "home", caption: "<b>Full</b>: the whole Stream Deck+, 1 : 1 with the hardware." },
+  { size: "dash", deck: "print", view: "home", caption: "<b>Dash</b>: the touch strip and dials only; keeps temperatures or the Inbox in view." },
+  { size: "keys", deck: "rex", view: "home", caption: "<b>Keys</b>: the eight keys; agents at a glance, one click to focus." },
+  { size: "puck", deck: "rex", view: "home", caption: "<b>Puck</b>: one key, the Inbox count. Click to expand." }
+];
+for (const example of examples) {
+  const figure = document.createElement("figure");
+  const panel = document.createElement("div");
+  panel.className = "panel static";
+  render(panel, { ...example, last: "full" });
+  figure.append(panel);
+  const caption = document.createElement("figcaption");
+  caption.innerHTML = example.caption;
+  caption.style.maxWidth = `${Math.max(SIZES[example.size].w, 150)}px`;
+  figure.append(caption);
+  row.append(figure);
+}
+</script>
+</body>
+</html>
