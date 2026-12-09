@@ -1,34 +1,49 @@
-// The plugins Pocket Deck can host: their manifests and the Stream Deck+ profiles they ship.
+// Installed Stream Deck plugins: their manifests (what each action is called, how it looks, how a dial
+// describes itself), how their code runs, and the Stream Deck+ profiles they ship. Stream Deck's built-in
+// actions come in the same shape, from the app's bundle, with no code.
 
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { findImage } from "./images.ts";
 import { isObject, objectField, parseJson, stringField, type JsonObject } from "./guards.ts";
 import type { Trigger } from "./messages.ts";
+import { parseStateStyle, readZipProfile, type Profile, type StateStyle } from "./profiles.ts";
 
 export const STREAM_DECK_PLUS = 7;
 export const PLUGINS_DIR = join(homedir(), "Library/Application Support/com.elgato.StreamDeck/Plugins");
+export const BUILTINS_DIR = "/Applications/Elgato Stream Deck.app/Contents/Resources/Plugins";
 
-export type Controller = "Keypad" | "Encoder";
-export type ActionInfo = { uuid: string; name: string; trigger: Trigger };
-/** One action placed on a profile, where the profile puts it. */
-export type Slot = { controller: Controller; column: number; row: number; action: string; settings: JsonObject };
-export type Profile = { id: string; plugin: string; name: string; title: string; slots: Slot[] };
+/** How a plugin's code runs: on Node, as its own executable, or in a web view (which Pocket Deck can't do yet). */
+export type PluginKind = "node" | "native" | "html";
+
+export type ActionInfo = {
+  uuid: string;
+  name: string;
+  trigger: Trigger;
+  /** Image paths are resolved files. */
+  states: StateStyle[];
+  icon?: string;
+  disableAutomaticStates: boolean;
+  /** The dial layout the manifest asks for. */
+  layout?: string;
+};
+
 export type Plugin = {
   uuid: string;
   name: string;
   version: string;
   dir: string;
-  codePath: string;
+  /** Undefined: no code Pocket Deck can find (built-ins, or a missing executable). */
+  kind?: PluginKind;
+  /** The absolute path of its code. */
+  code?: string;
   actions: Map<string, ActionInfo>;
+  /** The Stream Deck+ profiles it ships. */
   profiles: Profile[];
 };
 
-/**
- * Every installed plugin Pocket Deck can run, by name: one that runs on Node and ships a Stream Deck+ profile.
- * A plugin whose manifest or profile can't be read is left out rather than stopping the others.
- */
+/** Every plugin in a Plugins folder, by name. One whose manifest can't be read is left out rather than stopping the others. */
 export function discoverPlugins(dir = PLUGINS_DIR): Plugin[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
@@ -40,40 +55,74 @@ export function discoverPlugins(dir = PLUGINS_DIR): Plugin[] {
         return undefined;
       }
     })
-    .filter((plugin): plugin is Plugin => plugin !== undefined && plugin.profiles.length > 0)
+    .filter((plugin): plugin is Plugin => plugin !== undefined)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function readPlugin(dir: string): Plugin | undefined {
   const manifest = parseJson(readFileSync(join(dir, "manifest.json"), "utf8"));
   if (!isObject(manifest)) return undefined;
-  const uuid = stringField(manifest, "UUID");
-  const codePath = stringField(manifest, "CodePath");
-  if (!uuid || !codePath?.endsWith(".js")) return undefined;
+  // Many manifests leave their UUID out: the folder names it.
+  const uuid = stringField(manifest, "UUID") ?? basename(dir).replace(/\.sdPlugin$/, "");
+  const name = stringField(manifest, "Name") ?? uuid;
+  const codePath = stringField(manifest, "CodePathMac") ?? stringField(manifest, "CodePath");
+  const code = codePath ? resolve(dir, codePath) : undefined;
   const actions = new Map<string, ActionInfo>();
   for (const action of arrayField(manifest, "Actions")) {
     const actionUuid = stringField(action, "UUID");
-    if (actionUuid) actions.set(actionUuid, { uuid: actionUuid, name: stringField(action, "Name") ?? actionUuid, trigger: readTrigger(action) });
+    if (!actionUuid) continue;
+    const encoder = objectField(action, "Encoder") ?? {};
+    const layout = stringField(encoder, "layout");
+    const icon = findImage(dir, stringField(action, "Icon"));
+    actions.set(actionUuid, {
+      uuid: actionUuid,
+      name: stringField(action, "Name") ?? actionUuid,
+      trigger: readTrigger(encoder),
+      states: arrayField(action, "States").map((state) => parseStateStyle(state, (image) => findImage(dir, image))),
+      ...(icon ? { icon } : {}),
+      disableAutomaticStates: action.DisableAutomaticStates === true,
+      ...(layout ? { layout } : {})
+    });
   }
   const profiles = arrayField(manifest, "Profiles")
     .filter((profile) => profile.DeviceType === STREAM_DECK_PLUS)
     .map((profile) => stringField(profile, "Name"))
-    .filter((name): name is string => name !== undefined)
-    .map((name) => readProfile(join(dir, `${name}.streamDeckProfile`), uuid, name))
+    .filter((entry): entry is string => entry !== undefined)
+    .map((entry) => {
+      try {
+        return readZipProfile(join(dir, `${entry}.streamDeckProfile`), { uuid, name }, entry);
+      } catch {
+        return undefined;
+      }
+    })
     .filter((profile): profile is Profile => profile !== undefined);
+  const kind = codeKind(code);
   return {
     uuid,
-    name: stringField(manifest, "Name") ?? uuid,
+    name,
     version: stringField(manifest, "Version") ?? "0.0.0.0",
     dir,
-    codePath,
+    ...(kind ? { kind } : {}),
+    ...(code ? { code } : {}),
     actions,
     profiles
   };
 }
 
-function readTrigger(action: JsonObject): Trigger {
-  const description = objectField(objectField(action, "Encoder") ?? {}, "TriggerDescription") ?? {};
+function codeKind(code: string | undefined): PluginKind | undefined {
+  if (!code) return undefined;
+  if (code.endsWith(".js")) return "node";
+  if (/\.html?$/i.test(code)) return "html";
+  try {
+    accessSync(code, constants.X_OK);
+    return statSync(code).isFile() ? "native" : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readTrigger(encoder: JsonObject): Trigger {
+  const description = objectField(encoder, "TriggerDescription") ?? {};
   const trigger: Trigger = {};
   const rotate = stringField(description, "Rotate");
   const push = stringField(description, "Push");
@@ -84,43 +133,6 @@ function readTrigger(action: JsonObject): Trigger {
   if (touch) trigger.touch = touch;
   if (longTouch) trigger.longTouch = longTouch;
   return trigger;
-}
-
-/**
- * A .streamDeckProfile is a zip: `<id>.sdProfile/manifest.json` names the profile and its current page,
- * and `<id>.sdProfile/Profiles/<PAGE>/manifest.json` places the page's actions by "column,row". Profiles
- * zipped on Windows name their entries with backslashes; they are matched as paths, and extracted by their
- * own names (unzip reads `\`, `*`, `?` and `[` in a name as a pattern, so those are escaped).
- */
-export function readProfile(file: string, plugin: string, name: string): Profile | undefined {
-  if (!existsSync(file)) return undefined;
-  const entries = execFileSync("unzip", ["-Z1", file], { encoding: "utf8" })
-    .split("\n")
-    .filter(Boolean)
-    .map((entry) => ({ entry, path: entry.replaceAll("\\", "/") }));
-  const read = (entry: string): unknown => parseJson(execFileSync("unzip", ["-p", file, entry.replace(/[\\*?[]/g, "\\$&")], { encoding: "utf8" }));
-  const top = entries.find(({ path }) => /^[^/]+\.sdProfile\/manifest\.json$/.test(path));
-  const pages = entries.filter(({ path }) => /\.sdProfile\/Profiles\/[^/]+\/manifest\.json$/.test(path));
-  if (!top || !pages.length) return undefined;
-  const header = read(top.entry);
-  if (!isObject(header)) return undefined;
-  const current = stringField(objectField(header, "Pages") ?? {}, "Current")?.toLowerCase();
-  const page = read((pages.find(({ path }) => current && path.toLowerCase().includes(`/profiles/${current}/`)) ?? pages[0]).entry);
-  if (!isObject(page)) return undefined;
-  const slots: Slot[] = [];
-  for (const controller of arrayField(page, "Controllers")) {
-    const type = controller.Type;
-    if (type !== "Keypad" && type !== "Encoder") continue;
-    for (const [position, action] of Object.entries(objectField(controller, "Actions") ?? {})) {
-      const [column, row] = position.split(",").map(Number);
-      const uuid = isObject(action) ? stringField(action, "UUID") : undefined;
-      if (!uuid || !Number.isInteger(column) || !Number.isInteger(row) || !isObject(action)) continue;
-      slots.push({ controller: type, column, row, action: uuid, settings: objectField(action, "Settings") ?? {} });
-    }
-  }
-  // "Rex Deck+", "Volume Controller+ (Auto)": the "+" marks a Stream Deck+ profile, which every one here is.
-  const profileName = stringField(header, "Name") ?? name;
-  return { id: `${plugin}/${name}`, plugin, name, title: profileName.replace(/\s*\+(?=\s|$)/g, "").trim().toUpperCase(), slots };
 }
 
 function arrayField(value: JsonObject, key: string): JsonObject[] {

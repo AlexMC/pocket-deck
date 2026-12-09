@@ -2,7 +2,7 @@
 
 Your Stream Deck+ in a floating Mac window, for when the deck isn't with you.
 
-Pocket Deck shows a Stream Deck+'s keys, touch strip and dials in a panel that floats above every window and app, on every Space, without taking focus from the app you're working in. It hosts the Stream Deck plugins you choose: any installed plugin that runs on Node and comes with a Stream Deck+ profile, such as [Rex Deck](https://github.com/AlexMC/rex-deck) and [Print Deck](https://github.com/AlexMC/print-deck).
+Pocket Deck shows a Stream Deck+'s keys, touch strip and dials in a panel that floats above every window and app, on every Space, without taking focus from the app you're working in. It shows your own Stream Deck+ profiles from the Stream Deck app, with their pages, icons and titles, and runs their actions: plugins written for Node or as native programs (such as [Rex Deck](https://github.com/AlexMC/rex-deck), [Print Deck](https://github.com/AlexMC/print-deck) or Spotify) and Stream Deck's common built-in actions.
 
 Install it on the Mac with the Stream Deck and on any other Mac you carry. The Mac with the deck runs the plugins; the others show its panel over [Tailscale](https://tailscale.com), from wherever you are.
 
@@ -26,13 +26,21 @@ Both Macs must be on your tailnet.
 
 While a paired Mac's panel is open, the Mac with the deck runs Pocket Deck's own copy of each plugin next to the Stream Deck app's, and for a minute after it closes. Those copies stay off the [deck-attention](https://github.com/AlexMC/deck-attention) bus (the Stream Deck app's copies keep publishing), and opening another deck's item from a paired panel switches that panel, not your deck.
 
-### Choosing the plugins
+### Choosing the profiles
 
-**Plugins**, in the menu of the Mac with the deck, lists every installed plugin Pocket Deck can run: one that runs on Node (its `CodePath` is a `.js` file) and comes with a Stream Deck+ profile. Tick the ones to host; Pocket Deck restarts its plugins with them, and the panel reconnects a moment later. Until you choose, it hosts all of them. Plugins written as HTML pages or as native programs, and plugins without a Stream Deck+ profile, can't run here yet.
+**Profiles**, in the menu of the Mac with the deck, lists your Stream Deck+ profiles from the Stream Deck app, and under **From plugins** the Stream Deck+ profiles that installed plugins come with but that aren't in the Stream Deck app. Tick the ones to show; Pocket Deck restarts with them and runs the plugins they use, and the panel reconnects a moment later. Until you choose, it shows all your Stream Deck+ profiles. Edit a profile in the Stream Deck app and Pocket Deck picks the change up the next time it starts.
+
+What runs:
+
+- **Plugins** written for Node (their `CodePath` is a `.js` file) or as native programs. Plugins written as HTML pages (Clocks, Obsidian and the like) can't run yet: their keys show their icon and title, and flash when pressed.
+- **Stream Deck's built-in actions:** Website, Open, Open Application, Hotkey, Hotkey Switch, Text, Multimedia keys and dials (volume, brightness, player), Next/Previous/Go to Page, Page Indicator, Switch Profile, Multi Action with delays, and Sleep. Others (folders, soundboard, timer…) are drawn but do nothing.
+- Hotkey, Text and the media keys type into the Mac with the deck, which needs Pocket Deck in **System Settings → Privacy & Security → Accessibility**; macOS asks the first time one is used.
+
+Pocket Deck keeps its own action settings, separate from the Stream Deck app's: a key pinned in Pocket Deck stays pinned there only.
 
 ## Use
 
-The panel is a glass case around the deck. Bring the pointer to its top edge for its title bar: your plugins' profiles as tabs (a dot means something on that plugin waits for you), the four sizes, and the size and glass settings. It has four sizes:
+The panel is a glass case around the deck. Bring the pointer to its top edge for its title bar: your profiles as tabs (a dot means something on that profile's plugin waits for you), dots for the profile's pages, the four sizes, and the size and glass settings. It has four sizes:
 
 | Size | What it shows |
 | --- | --- |
@@ -52,6 +60,7 @@ The dials are flattened: each quarter of the touch strip is one dial, and under 
 | Press or hold a dial | Click or hold the middle of its control | <kbd>Return</kbd> over a quarter |
 | Tap or long-touch the strip | Click or hold the strip | |
 | Switch profile | The tabs | <kbd>⌃⌥←</kbd> <kbd>⌃⌥→</kbd> |
+| Switch page | The page dots | <kbd>⌃⌥↑</kbd> <kbd>⌃⌥↓</kbd> |
 | | Show or hide the panel | <kbd>⌃⌥Space</kbd> anywhere; <kbd>Esc</kbd> hides |
 
 Scrolling adds up to whole ticks, so a trackpad turns a dial steadily instead of racing; each tick is a light click on a Force Touch trackpad. Drag the panel by the empty space in its title bar, or the puck by its top edge.
@@ -79,7 +88,7 @@ Click a key to press it, as on the deck. Where a skin shows the dials, scroll ov
 
 ## How it works
 
-The Stream Deck app runs each plugin as a Node process that talks to it over a local WebSocket. Pocket Deck does the same: its host (`host/`, Node) launches the installed plugins from `~/Library/Application Support/com.elgato.StreamDeck/Plugins`, presents itself as one Stream Deck+, places their actions from the Stream Deck+ profiles they ship, sends them key, dial and touch events, and keeps what they draw.
+The Stream Deck app runs each plugin as a process that talks to it over a local WebSocket. Pocket Deck does the same: its host (`host/`, Node) reads your Stream Deck+ profiles from `~/Library/Application Support/com.elgato.StreamDeck/ProfilesV3`, launches the plugins they use from `…/com.elgato.StreamDeck/Plugins` (Node plugins with Node, native ones directly), presents itself as one Stream Deck+, sends them key, dial and touch events, and keeps what they draw. Built-in actions it carries out itself, with the icons from the Stream Deck app; the native app types hotkeys and text and sends media keys.
 
 The host listens on port 47821, on 127.0.0.1 for this Mac's panel and on the Mac's Tailscale addresses for paired Macs, nowhere else. Paired Macs present a token they got for the pairing code; the host keeps only its hash.
 
@@ -90,14 +99,14 @@ The panel (`ui/`) is a page in a transparent web view inside a native, non-activ
 - Pocket Deck sets `POCKET_DECK_LINKS=pocketdeck://plugins/message` for the plugins it runs: build deep links from it, defaulting to `streamdeck://plugins/message`, and open other plugins' `streamdeck://plugins/message/` links through it.
 - `POCKET_DECK_PUBLISH=0` means the Stream Deck app's copy of your plugin is also running: leave shared state, such as a deck-attention source, to it.
 - A dial's name and hint come from its trigger description: the manifest's `Encoder.TriggerDescription`, or `setTriggerDescription` per dial. Keep `Rotate` short (about 14 characters): it's the name.
-- Pocket Deck draws key images (`setImage`) and the strip's `full-canvas` feedback item; it ignores titles and has no property inspector.
+- Pocket Deck draws key images (`setImage`) and titles (`setTitle`, with the profile's title style), per state, and the strip's `full-canvas` feedback item or the layout items of `setFeedback` (title, value, indicator, icon). It has no property inspector.
 - For the skins, describe each key and dial right after drawing it, only when the description changed: send `sendToPropertyInspector` with the payload `{ pocketDeck: { glance } }` for that action's context. A key's glance is `{ tag, title, state, detail?, tone, glyph, icon?, blink?, summary? }`; `null` for a key you leave blank. `tone` is one of working, done, blocked, error, idle, empty, actions, off, info; `icon` is a `part` (`image`: a base64 data URL, else `color`), a `progress` ring (`value` 0–1) around one, a `printer`, or a `spool` (`color` `#rrggbb`, `level` 0–1 or null). A dial's glance is `{ line }`, its part of the status line. Pocket Deck ignores glances it can't validate and logs them once.
-- To run under Pocket Deck, a plugin must be a Node plugin (`CodePath` ending in `.js`) with a Stream Deck+ profile (`Profiles`, `DeviceType` 7). Pocket Deck shows that profile's current page.
+- To run under Pocket Deck, a plugin must be a Node plugin (`CodePath` ending in `.js`) or a native one (an executable `CodePathMac` or `CodePath`).
 
-The plugins it hosts are kept in `~/Library/Application Support/Pocket Deck/config.json`, which the Plugins menu writes:
+The profiles it shows are kept in `~/Library/Application Support/Pocket Deck/config.json`, which the Profiles menu writes (`sd:` + the Stream Deck profile's folder name, or `plugin:` + plugin and profile):
 
 ```json
-{ "plugins": ["me.alexcarvalho.printdeck", "me.alexcarvalho.rexdeck"] }
+{ "profiles": ["sd:FB0E4B26-38BA-4E47-BAE9-E93A8660A1D3", "plugin:com.elgato.volume-controller/Volume Controller+ (Auto)"] }
 ```
 
 ## Development

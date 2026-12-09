@@ -2,7 +2,7 @@
 // It connects to the station's host: on this Mac, or over Tailscale on the Mac with the Stream Deck.
 
 import { isObject, stringField } from "../host/guards.ts";
-import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialView, type HostMessage, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
+import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialFeedback, type DialView, type HostMessage, type KeyTitle, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
 import { createSkins, SKIN_NAMES, SKINS, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
 
 declare global {
@@ -120,9 +120,11 @@ function imageElement(id: string): HTMLImageElement {
 
 const panel = element("panel");
 const tabs = element("tabs");
+const pages = element("pages");
 const sizes = element("sizes");
 const toast = element("toast");
 const puckImage = imageElement("puckImage");
+const puckKey = element("puckKey");
 const restingTitle = element("restingTitle");
 const restingDetail = element("restingDetail");
 const useAnyway = element("useAnyway");
@@ -198,6 +200,12 @@ function cycleProfile(step: 1 | -1): void {
   const at = profiles.findIndex((profile) => profile.id === snapshot?.current);
   const next = profiles[(at + step + profiles.length) % profiles.length];
   if (next) send({ type: "profile", id: next.id });
+}
+
+/** The current deck's next (step 1) or previous (−1) page, wrapping like Stream Deck's own page actions. */
+function turnPage(step: 1 | -1): void {
+  const page = snapshot?.page;
+  if (page && page.count > 1) send({ type: "page", index: (page.index + step + page.count) % page.count });
 }
 
 /** What a skin shows instead of the deck: connecting, unreachable, not paired, or resting. */
@@ -291,12 +299,32 @@ const keys = Array.from({ length: KEY_COUNT }, (_, index) => {
   return { key, image, index };
 });
 
+/** A dial's feedback drawn in its quarter of the strip, for plugins that send items instead of a canvas. */
+type FeedbackParts = { box: HTMLElement; title: HTMLElement; icon: HTMLImageElement; value: HTMLElement; bar: HTMLElement; fill: HTMLElement };
+
+function feedbackParts(): FeedbackParts {
+  const part = (className: string) => Object.assign(document.createElement("div"), { className });
+  const box = part("feedback");
+  const title = part("fb-title");
+  const icon = document.createElement("img");
+  icon.className = "fb-icon";
+  icon.alt = "";
+  const value = part("fb-value");
+  const bar = part("fb-bar");
+  const fill = part("fb-fill");
+  bar.append(fill);
+  box.append(title, icon, value, bar);
+  box.hidden = true;
+  return { box, title, icon, value, bar, fill };
+}
+
 const dials = Array.from({ length: DIAL_COUNT }, (_, index) => {
   const zone = document.createElement("div");
   zone.className = "zone";
   const image = document.createElement("img");
   image.alt = "";
-  zone.append(image);
+  const feedback = feedbackParts();
+  zone.append(image, feedback.box);
   element("strip").append(zone);
   const cap = document.createElement("div");
   cap.className = "cap";
@@ -310,7 +338,7 @@ const dials = Array.from({ length: DIAL_COUNT }, (_, index) => {
   right.textContent = "›";
   cap.append(left, push, right);
   element("caps").append(cap);
-  return { zone, image, cap, left, push, right, index };
+  return { zone, image, feedback, cap, left, push, right, index };
 });
 
 // ---- Rendering
@@ -340,6 +368,7 @@ function render(): void {
     button.addEventListener("click", () => send({ type: "profile", id: profile.id }));
     return button;
   }));
+  renderPages();
   sizes.replaceChildren(...SIZES.map((size) => {
     const button = document.createElement("button");
     button.innerHTML = SIZE_ICONS[size];
@@ -355,11 +384,56 @@ function render(): void {
   layoutChanged();
 }
 
+/** One dot per page of the current deck, after the tabs; only when it has more than one page. */
+function renderPages(): void {
+  const page = snapshot?.page;
+  pages.hidden = !page || page.count < 2;
+  if (!page || pages.hidden) {
+    pages.replaceChildren();
+    return;
+  }
+  pages.replaceChildren(...Array.from({ length: page.count }, (_, index) => {
+    const button = document.createElement("button");
+    button.title = `Page ${index + 1} of ${page.count}`;
+    button.classList.toggle("on", index === page.index);
+    button.addEventListener("click", () => send({ type: "page", index }));
+    return button;
+  }));
+}
+
 function renderKey(index: number): void {
-  const source = snapshot?.keys[index]?.image ?? "";
+  const key = snapshot?.keys[index];
+  const source = key?.image ?? "";
   const { image } = keys[index];
   if (image.getAttribute("src") !== source) image.src = source;
   image.style.visibility = source ? "visible" : "hidden";
+  renderTitle(image, key?.title);
+}
+
+/**
+ * A key's title over its picture, as Stream Deck draws it. Sizes come in the units of its 72-point key; the
+ * stylesheet scales them to the key's size (--unit), and the panel's transform scales everything with the zoom.
+ * The overlay follows the picture, so a flash appended to the key later still covers it.
+ */
+function renderTitle(image: HTMLImageElement, title: KeyTitle | undefined): void {
+  const next = image.nextElementSibling;
+  const existing = next instanceof HTMLElement && next.classList.contains("key-title") ? next : null;
+  if (!title) {
+    existing?.remove();
+    return;
+  }
+  const overlay = existing ?? Object.assign(document.createElement("div"), { className: "key-title" });
+  if (!existing) image.after(overlay);
+  overlay.dataset.align = title.align;
+  overlay.textContent = title.text;
+  overlay.style.setProperty("--size", String(title.size));
+  overlay.style.setProperty("--outline", String(title.outline));
+  overlay.style.color = title.color;
+  overlay.style.fontWeight = title.bold ? "700" : "";
+  overlay.style.fontStyle = title.italic ? "italic" : "";
+  overlay.style.textDecoration = title.underline ? "underline" : "";
+  // Quotes and backslashes can't come through: the family is the profile's, and goes into a CSS string.
+  overlay.style.fontFamily = title.family ? `"${title.family.replace(/["\\]/g, "")}", var(--title-font)` : "";
 }
 
 function renderDial(index: number): void {
@@ -368,10 +442,37 @@ function renderDial(index: number): void {
   const source = dial?.canvas ?? "";
   if (parts.image.getAttribute("src") !== source) parts.image.src = source;
   parts.image.style.visibility = source ? "visible" : "hidden";
+  renderFeedback(parts.feedback, dial?.canvas ? undefined : dial?.feedback);
   parts.cap.classList.toggle("absent", !dial?.present);
   parts.cap.classList.toggle("norotate", dial ? !canRotate(dial) : true);
   parts.push.textContent = dial ? dialName(dial, index) : "";
   parts.push.title = dial ? describe(dial) : "";
+}
+
+/** Stream Deck's built-in layouts that draw items; `$A0` is the canvas alone. */
+const LAYOUTS = ["$X1", "$A1", "$B1", "$B2", "$C1"];
+const WITH_VALUE = ["$A1", "$B1", "$B2"];
+const WITH_INDICATOR = ["$B1", "$B2", "$C1"];
+
+/**
+ * A dial's feedback items in Stream Deck's layout for them: the title on top, the icon left (centred in `$X1`),
+ * the value, and an indicator bar. A plugin's own layout file names items we can't place, so it gets `$B1`,
+ * which shows every item there is.
+ */
+function renderFeedback(parts: FeedbackParts, feedback: DialFeedback | undefined): void {
+  parts.box.hidden = !feedback || feedback.layout === "$A0";
+  if (!feedback || parts.box.hidden) return;
+  const layout = LAYOUTS.includes(feedback.layout) ? feedback.layout : "$B1";
+  parts.box.dataset.layout = layout;
+  parts.title.textContent = feedback.title ?? "";
+  parts.title.hidden = !feedback.title;
+  const icon = feedback.icon ?? "";
+  if (parts.icon.getAttribute("src") !== icon) parts.icon.src = icon;
+  parts.icon.hidden = !icon;
+  parts.value.textContent = feedback.value ?? "";
+  parts.value.hidden = !feedback.value || !WITH_VALUE.includes(layout);
+  parts.bar.hidden = feedback.indicator === undefined || !WITH_INDICATOR.includes(layout);
+  parts.fill.style.width = `${clamp(feedback.indicator ?? 0, 0, 100)}%`;
 }
 
 function puckIndex(): number {
@@ -380,8 +481,10 @@ function puckIndex(): number {
 }
 
 function renderPuck(): void {
-  const source = snapshot?.keys[puckIndex()]?.image ?? "";
+  const key = snapshot?.keys[puckIndex()];
+  const source = key?.image ?? "";
   if (puckImage.getAttribute("src") !== source) puckImage.src = source;
+  renderTitle(puckImage, key?.title);
 }
 
 /** A dial's name on its control: what turning it does, else what pressing it does. */
@@ -697,7 +800,7 @@ for (const { zone, cap, left, push, right, index } of dials) {
 
 // ---- Puck, resting, keyboard
 
-element("puck").querySelector(".puck-key")?.addEventListener("click", () => setSize(preferences.last));
+puckKey.addEventListener("click", () => setSize(preferences.last));
 useAnyway.addEventListener("click", () => native({ type: "useAnyway", value: true }));
 document.addEventListener("contextmenu", (event) => event.preventDefault());
 
@@ -717,6 +820,8 @@ addEventListener("keydown", (event) => {
     if (!event.repeat) keyDown(Number(event.key) - 1);
   } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && event.ctrlKey && event.altKey) {
     cycleProfile(event.key === "ArrowRight" ? 1 : -1);
+  } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && event.ctrlKey && event.altKey) {
+    turnPage(event.key === "ArrowDown" ? 1 : -1);
   } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && hovered !== null) {
     turn(hovered, event.key === "ArrowRight" ? 1 : -1);
   } else if (event.key === "Enter" && hovered !== null && !event.repeat) {

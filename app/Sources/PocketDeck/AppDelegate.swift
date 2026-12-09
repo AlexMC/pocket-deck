@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
     private let statusItem = StatusItemController()
     private let setup = SetupWindowController()
     private let pairing = PairingWindowController()
+    private let systemCommands = SystemCommands()
     private lazy var hotKey = HotKey { [weak self] in self?.panel.toggle() }
     private var signalSources: [any DispatchSourceSignal] = []
     private var lastSentHardware: (connected: Bool, useAnyway: Bool)?
@@ -15,8 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
     private var activeRole: Role?
     /// The setup window opened once for the current token after the station rejected it.
     private var rejectionHandled = false
-    /// The installed plugins the station's host can run, as it last reported them.
-    private(set) var plugins: [HostablePlugin] = []
+    /// The profiles the station's host can show, as it last reported them.
+    private(set) var profiles: [ChoosableProfile] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A dead host's stdin pipe must not kill the app.
@@ -166,8 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
             pairing.show(message)
         case "paired":
             pairing.paired(name: message["name"] as? String ?? "")
-        case "plugins":
-            plugins = (message["plugins"] as? [[String: Any]] ?? []).compactMap(HostablePlugin.init)
+        case "profiles":
+            profiles = (message["profiles"] as? [[String: Any]] ?? []).compactMap(ChoosableProfile.init)
+        case "system":
+            systemCommands.perform(message)
         default:
             break
         }
@@ -202,19 +205,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
         panel.requestSkin(skin)
     }
 
-    /// Hosts `uuid` or stops hosting it: the host saves the choice and restarts with it, and the panel reconnects.
-    func setPlugin(_ uuid: String, hosted: Bool) {
-        var chosen = plugins.filter(\.hosted).map(\.uuid).filter { $0 != uuid }
-        if hosted { chosen.append(uuid) }
-        guard host.send(["type": "plugins", "uuids": chosen]) else {
-            showHostDownAlert("Can't change the plugins right now")
+    /// Shows `id` or stops showing it: the host saves the choice and restarts with it, and the panel reconnects.
+    func setProfile(_ id: String, shown: Bool) {
+        var chosen = profiles.filter(\.shown).map(\.id).filter { $0 != id }
+        if shown { chosen.append(id) }
+        guard host.send(["type": "profiles", "ids": chosen]) else {
+            showHostDownAlert("Can't change the profiles right now")
             return
         }
-        Log.write("\(hosted ? "hosting" : "no longer hosting") \(uuid)")
-        plugins = plugins.map { plugin in
-            var plugin = plugin
-            plugin.hosted = chosen.contains(plugin.uuid)
-            return plugin
+        Log.write("\(shown ? "showing" : "no longer showing") profile \(id)")
+        profiles = profiles.map { profile in
+            var profile = profile
+            profile.shown = chosen.contains(profile.id)
+            return profile
         }
     }
 

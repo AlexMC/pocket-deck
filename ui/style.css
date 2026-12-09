@@ -10,6 +10,10 @@
   --deck-w: calc(var(--key) * 4 + var(--gap) * 3);
   --strip-h: calc(var(--deck-w) / 8);
   --pad: 7px;
+  /* Stream Deck's units: a key is 72 × 72 and the touch strip 800 × 100, whatever size we draw them. */
+  --unit: calc(var(--key) / 72);
+  --strip-unit: calc(var(--deck-w) / 800);
+  --title-font: -apple-system, "SF Pro Text", system-ui, sans-serif;
   --radius: 16px;
   --yellow: #f9e2af;
   --text: #cdd6f4;
@@ -53,13 +57,21 @@ body {
 }
 .panel.chrome-shown .chrome { opacity: 1; visibility: visible; }
 .chrome .spacer { flex: 1; align-self: stretch; }
-.tabs { display: flex; padding: 2px; border-radius: 8px; background: rgba(255, 255, 255, .06); }
+/* Many profiles: the tabs keep one line each and scroll sideways, rather than wrap under the bar. */
+.tabs { display: flex; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 2px; border-radius: 8px; background: rgba(255, 255, 255, .06); }
+.tabs::-webkit-scrollbar { display: none; }
 .tabs button, .sizes button {
-  all: unset; cursor: pointer; padding: 2px 9px; border-radius: 6px;
+  all: unset; cursor: pointer; padding: 2px 9px; border-radius: 6px; white-space: nowrap; flex: none;
   font-size: 10px; line-height: 16px; font-weight: 600; letter-spacing: .06em; color: #8b8ba0;
 }
 .tabs button.on { background: rgba(255, 255, 255, .14); color: #f0f0f6; }
 .tabs .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--yellow); margin-left: 5px; vertical-align: 1px; }
+.pages { display: flex; align-items: center; }
+.pages[hidden] { display: none; }
+.pages button { all: unset; cursor: pointer; width: 14px; height: 20px; display: grid; place-items: center; border-radius: 6px; }
+.pages button::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, .25); }
+.pages button:hover { background: rgba(255, 255, 255, .07); }
+.pages button.on::before { background: #f0f0f6; }
 .sizes { display: flex; gap: 2px; }
 .sizes button { padding: 2px 4px; display: grid; place-items: center; }
 .sizes button:hover, .tabs button:hover:not(.on) { background: rgba(255, 255, 255, .07); }
@@ -87,6 +99,18 @@ body {
 .keys { display: grid; grid-template-columns: repeat(4, var(--key)); gap: var(--gap); }
 .key { position: relative; width: var(--key); height: var(--key); border-radius: 10px; background: #000; cursor: pointer; overflow: hidden; }
 .key img { width: 100%; height: 100%; display: block; pointer-events: none; }
+/* A key's title, as Stream Deck draws it over the picture: --size and --outline are in key units. */
+.key-title {
+  position: absolute; inset: 0; padding: calc(var(--unit) * 5) calc(var(--unit) * 2); overflow: hidden; pointer-events: none;
+  display: flex; flex-direction: column; justify-content: center;
+  --o: calc(var(--unit) * var(--outline, 0));
+  font: 400 calc(var(--unit) * var(--size, 12))/1.15 var(--title-font);
+  text-align: center; white-space: pre; overflow-wrap: normal;
+  text-shadow: var(--o) 0 #000, calc(var(--o) * -1) 0 #000, 0 var(--o) #000, 0 calc(var(--o) * -1) #000,
+    var(--o) var(--o) #000, calc(var(--o) * -1) var(--o) #000, var(--o) calc(var(--o) * -1) #000, calc(var(--o) * -1) calc(var(--o) * -1) #000;
+}
+.key-title[data-align="top"] { justify-content: flex-start; }
+.key-title[data-align="bottom"] { justify-content: flex-end; }
 .key.down { transform: scale(.96); filter: brightness(1.25); }
 .key .flash, .zone .flash-icon {
   position: absolute; inset: 0; display: grid; place-items: center; font-size: 42px; font-weight: 700;
@@ -103,6 +127,34 @@ body {
 }
 .zone { position: relative; cursor: pointer; }
 .zone img { width: 100%; height: 100%; display: block; pointer-events: none; }
+/*
+ * A dial's feedback items in Stream Deck's layouts, placed in the strip's units (a quarter is 200 × 100):
+ * title along the top (centred in $X1), icon [16 40 48 48] ($X1: centred [76 40 48 48]; $C1: 24 × 24),
+ * value [76 40 108 32], and the indicator as a bar centred in [76 74 108 20] ($C1: [48 46 136 12]).
+ */
+.feedback { position: absolute; inset: 0; pointer-events: none; color: #fff; font-family: var(--title-font); --s: var(--strip-unit); }
+.feedback[hidden], .feedback [hidden] { display: none; }
+.feedback > * { position: absolute; }
+.fb-title {
+  left: calc(var(--s) * 16); top: calc(var(--s) * 10); width: calc(var(--s) * 168); height: calc(var(--s) * 24);
+  font-size: calc(var(--s) * 16); line-height: calc(var(--s) * 24); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* .feedback before .fb-icon: it must outweigh `.zone img`, which fills the quarter with the canvas. */
+.feedback .fb-icon { left: calc(var(--s) * 16); top: calc(var(--s) * 40); width: calc(var(--s) * 48); height: calc(var(--s) * 48); object-fit: contain; }
+.fb-value {
+  left: calc(var(--s) * 76); top: calc(var(--s) * 40); width: calc(var(--s) * 108); height: calc(var(--s) * 32);
+  font-size: calc(var(--s) * 24); line-height: calc(var(--s) * 32); font-weight: 600; text-align: right; white-space: nowrap; overflow: hidden;
+}
+.fb-bar {
+  left: calc(var(--s) * 76); top: calc(var(--s) * 80); width: calc(var(--s) * 108); height: calc(var(--s) * 8);
+  border-radius: calc(var(--s) * 4); background: rgba(255, 255, 255, .2); overflow: hidden;
+}
+.fb-fill { height: 100%; background: #fff; border-radius: inherit; }
+.feedback[data-layout="$X1"] .fb-title { left: 0; width: 100%; text-align: center; }
+.feedback[data-layout="$X1"] .fb-icon { left: calc(var(--s) * 76); }
+.feedback[data-layout="$B2"] .fb-fill { background: linear-gradient(90deg, #f38ba8, #f9e2af, #a6e3a1); background-size: calc(var(--s) * 108) 100%; }
+.feedback[data-layout="$C1"] .fb-icon { width: calc(var(--s) * 24); height: calc(var(--s) * 24); }
+.feedback[data-layout="$C1"] .fb-bar { left: calc(var(--s) * 48); top: calc(var(--s) * 48); width: calc(var(--s) * 136); }
 .zone::after { content: ""; position: absolute; inset: 0; transition: background .15s; }
 .zone:hover::after { background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
 .zone.down::after { background: rgba(255, 255, 255, .14); }
@@ -147,7 +199,7 @@ body {
 .puck { padding: 0 var(--pad) var(--pad); }
 .puck .grip { height: 12px; display: grid; place-items: center; cursor: grab; }
 .puck .grip::before { content: ""; width: 28px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .2); }
-.puck-key { width: var(--key); height: var(--key); border-radius: 10px; overflow: hidden; background: #000; cursor: pointer; }
+.puck-key { position: relative; width: var(--key); height: var(--key); border-radius: 10px; overflow: hidden; background: #000; cursor: pointer; }
 .puck-key img { width: 100%; height: 100%; display: block; }
 
 /* ---- Resting while the hardware is connected; connecting to (or unable to reach) the station */

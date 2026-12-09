@@ -1,16 +1,47 @@
-// A virtual Stream Deck+ that runs plugins the way the Stream Deck app does: it launches each plugin's
-// Node process, speaks the Stream Deck SDK WebSocket protocol to it, places its actions from its bundled
-// Stream Deck+ profiles, turns panel input into key, dial and touch events, and keeps what the plugins
-// draw for the panel.
+// A virtual Stream Deck+ that runs plugins the way the Stream Deck app does: it shows the chosen profiles page by
+// page, launches the Node and native plugins their actions belong to, speaks the Stream Deck SDK WebSocket
+// protocol to them, does Stream Deck's built-in actions itself, turns panel input into key, dial and touch
+// events, and keeps what the plugins draw for the panel.
 
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { WebSocketServer, type WebSocket } from "ws";
+import {
+  DELAY,
+  dialPush,
+  dialTrigger,
+  dialTurn,
+  isBuiltin,
+  isVolumeDial,
+  keyPress,
+  builtinSupported,
+  mediaIcon,
+  MULTIMEDIA,
+  PAGE_INDICATOR,
+  ROUTINE,
+  ROUTINE_SWITCH,
+  type Effect,
+  type Executor
+} from "./builtins.ts";
 import { glanceOf, parseDialGlance, parseGlance } from "./glance.ts";
 import { isObject, numberField, parseJson, stringField, type JsonObject } from "./guards.ts";
-import { DIAL_COUNT, KEY_COUNT, type DialGlance, type DialView, type Glance, type HostMessage, type KeyView, type Snapshot, type Trigger } from "./messages.ts";
-import type { Plugin, Profile, Slot } from "./plugins.ts";
+import { findImage, imageData } from "./images.ts";
+import {
+  DIAL_COUNT,
+  KEY_COUNT,
+  type DialFeedback,
+  type DialGlance,
+  type DialView,
+  type Glance,
+  type HostMessage,
+  type KeyTitle,
+  type KeyView,
+  type Snapshot,
+  type Trigger
+} from "./messages.ts";
+import type { ActionInfo, Plugin } from "./plugins.ts";
+import { parseAction, type Controller, type Profile, type Slot, type StateStyle } from "./profiles.ts";
 import type { Store } from "./store.ts";
 
 export const DEVICE_ID = "pocketdeck";
@@ -18,23 +49,43 @@ export const LINK_PREFIX = "pocketdeck://plugins/message";
 const DEVICE_INFO = { name: "Pocket Deck", size: { columns: 4, rows: 2 }, type: 7 };
 const RESTART_MS = 2000;
 const KILL_AFTER_MS = 3000;
+/** The app changes the volume a moment after the host asks; the dial reads it again after this. */
+const VOLUME_SETTLE_MS = 150;
+const DEFAULT_LAYOUT = "$X1";
+const VOLUME_LAYOUT = "$B1";
 
-/** One action on one profile: the plugin's "context". */
+/** One action placed on one page of one profile (or a step of a multi action placed there): its "context". */
 type Instance = {
   context: string;
-  plugin: Plugin;
   profile: Profile;
+  page: number;
   slot: Slot;
   /** Key index (row × 4 + column) or dial index (column). */
   index: number;
+  /** The plugin the action belongs to, installed or built in, when known. */
+  plugin?: Plugin;
+  action?: ActionInfo;
+  /** Its plugin is one Pocket Deck runs. */
+  runs: boolean;
+  /** A built-in action Pocket Deck does itself. */
+  builtin: boolean;
   settings: JsonObject;
   state: number;
-  image?: string;
+  /** What the plugin set with setImage / setTitle, per state. */
+  images: (string | undefined)[];
+  titles: (string | undefined)[];
   canvas?: string;
+  feedback: Omit<DialFeedback, "layout">;
+  layout?: string;
   trigger: Trigger;
   /** What the plugin says the key or dial means (sent under Pocket Deck only); null: a key it left blank. */
   glance?: Glance | null;
   dialGlance?: DialGlance;
+  /** The multi action this is a step of. */
+  parent?: Instance;
+  /** A multi action's steps, and its alternate steps (state 1). */
+  routine: Instance[];
+  routineAlt: Instance[];
 };
 
 type Running = {
@@ -50,15 +101,32 @@ type Running = {
   waiting?: boolean;
 };
 
-type Options = { nodePath: string; log: (line: string) => void; version?: string };
+type Options = { nodePath: string; log: (line: string) => void; executor: Executor; version?: string };
+
+export type Library = {
+  /** The profiles to show, in tab order. */
+  profiles: Profile[];
+  /** Every installed plugin. */
+  plugins: Plugin[];
+  /** Stream Deck's built-in actions, for their names and icons. */
+  builtins: Plugin[];
+};
 
 export class Deck {
   readonly profiles: Profile[];
+  /** The plugins Pocket Deck runs: the Node and native ones the shown profiles use. */
+  readonly hosted: Plugin[];
   private readonly instances: Instance[] = [];
   private readonly byContext = new Map<string, Instance>();
+  /** Each profile's page instances, by `profile.id` then page index. */
+  private readonly pageInstances = new Map<string, Instance[][]>();
+  private readonly pages = new Map<string, number>();
   private readonly running = new Map<string, Running>();
   private readonly listeners = new Set<(message: HostMessage) => void>();
-  private readonly dialsDown = new Set<number>();
+  /** What each held key and dial was pressed on, so its release reaches the same action after a page change. */
+  private readonly keysDown = new Map<number, Instance>();
+  private readonly dialsDown = new Map<number, Instance>();
+  private readonly profilePlugins = new Map<string, Set<string>>();
   private server: WebSocketServer | undefined;
   private port = 0;
   private active = false;
@@ -68,41 +136,117 @@ export class Deck {
   private previous: Profile | null = null;
   private attention = new Set<string>();
   private attentionSummary = { count: 0, urgent: false };
-  private readonly plugins: Plugin[];
   /** Plugins already logged for sending a glance Pocket Deck can't read: once each. */
   private readonly badGlances = new Set<string>();
   private readonly store: Store;
   private readonly options: Options;
 
-  constructor(plugins: Plugin[], store: Store, options: Options) {
-    this.plugins = plugins;
+  constructor(library: Library, store: Store, options: Options) {
     this.store = store;
     this.options = options;
-    this.profiles = plugins.flatMap((plugin) => plugin.profiles);
-    for (const plugin of plugins) {
-      for (const profile of plugin.profiles) {
-        for (const slot of profile.slots) {
-          const action = plugin.actions.get(slot.action);
-          if (!action) continue;
-          const context = createHash("sha256").update(`${profile.id}|${slot.controller}|${slot.column},${slot.row}`).digest("hex").slice(0, 32);
-          const instance: Instance = {
-            context,
-            plugin,
-            profile,
-            slot,
-            index: slot.controller === "Keypad" ? slot.row * 4 + slot.column : slot.column,
-            settings: store.actionSettings(context) ?? slot.settings,
-            state: 0,
-            trigger: { ...action.trigger }
-          };
-          this.instances.push(instance);
-          this.byContext.set(context, instance);
+    this.profiles = library.profiles;
+    const owners = new Map<string, { plugin: Plugin; action: ActionInfo }>();
+    for (const plugin of [...library.builtins, ...library.plugins]) {
+      for (const action of plugin.actions.values()) owners.set(action.uuid, { plugin, action });
+    }
+    const installed = new Map(library.plugins.map((plugin) => [plugin.uuid, plugin]));
+    const used = new Set<Plugin>();
+    const cannot = new Map<string, { reason: string; names: Set<string> }>();
+
+    const place = (profile: Profile, page: number, slot: Slot, key: string, parent?: Instance): Instance => {
+      const owner = owners.get(slot.action);
+      const plugin = owner?.plugin ?? (slot.plugin ? installed.get(slot.plugin) : undefined);
+      const builtin = isBuiltin(slot.action);
+      const runs = !builtin && (plugin?.kind === "node" || plugin?.kind === "native") && owner !== undefined;
+      const context = contextOf(key);
+      const instance: Instance = {
+        context,
+        profile,
+        page,
+        slot,
+        index: slot.controller === "Keypad" ? slot.row * 4 + slot.column : slot.column,
+        ...(plugin ? { plugin } : {}),
+        ...(owner ? { action: owner.action } : {}),
+        runs,
+        builtin: builtin && builtinSupported(slot.action, slot.controller, slot.settings),
+        settings: this.settingsFor(profile, page, slot, context),
+        state: slot.state,
+        images: [],
+        titles: [],
+        feedback: {},
+        trigger: { ...owner?.action.trigger, ...(builtin && slot.controller === "Encoder" ? dialTrigger(slot.action, slot.settings) : {}) },
+        ...(parent ? { parent } : {}),
+        routine: [],
+        routineAlt: []
+      };
+      this.instances.push(instance);
+      this.byContext.set(context, instance);
+      if (runs && plugin) used.add(plugin);
+      else if (!instance.builtin && slot.action !== DELAY) {
+        const why = builtin
+          ? { id: slot.action, reason: "Pocket Deck doesn't do this built-in action" }
+          : !plugin
+            ? { id: slot.plugin ?? slot.action, reason: "its plugin isn't installed" }
+            : plugin.kind === "html"
+              ? { id: plugin.uuid, reason: `${plugin.name} is an HTML plugin, which Pocket Deck can't run yet` }
+              : !owner
+                ? { id: plugin.uuid, reason: `${plugin.name}'s manifest doesn't list it` }
+                : { id: plugin.uuid, reason: `${plugin.name} has no code Pocket Deck can run` };
+        const entry = cannot.get(why.id) ?? { reason: why.reason, names: new Set<string>() };
+        entry.names.add((owner?.action.name ?? slot.name ?? slot.action).trim());
+        cannot.set(why.id, entry);
+      }
+      if (plugin) {
+        const set = this.profilePlugins.get(profile.id) ?? new Set<string>();
+        set.add(plugin.uuid);
+        this.profilePlugins.set(profile.id, set);
+      }
+      if (slot.action === ROUTINE || slot.action === ROUTINE_SWITCH) {
+        for (const [field, list] of [["Routine", instance.routine], ["RoutineAlt", instance.routineAlt]] as const) {
+          const steps = slot.settings[field];
+          if (!Array.isArray(steps)) continue;
+          steps.forEach((step, i) => {
+            const child = parseAction(step, slot.controller, slot.column, slot.row);
+            if (child) list.push(place(profile, page, child, `${key}|${field === "Routine" ? "routine" : "routineAlt"}|${i}`, instance));
+          });
         }
       }
+      return instance;
+    };
+
+    for (const profile of this.profiles) {
+      this.pageInstances.set(
+        profile.id,
+        profile.pages.map((page, pageIndex) =>
+          page.slots.map((slot) => place(profile, pageIndex, slot, `${profile.id}|${page.id}|${slot.controller}|${slot.column},${slot.row}`))
+        )
+      );
+      this.pages.set(profile.id, profile.current);
     }
+    for (const [id, { reason, names }] of cannot) options.log(`Can't run ${[...names].join(", ")} (${id}): ${reason}`);
+    this.hosted = [...used].sort((a, b) => a.name.localeCompare(b.name));
     this.current = this.profiles.find((profile) => profile.id === store.profile) ?? this.profiles[0] ?? null;
     // Known from the start, so a deep link that launched the app waits for its plugin.
-    for (const plugin of plugins) this.running.set(plugin.uuid, { plugin, runtimeId: "", stopping: true, pending: [] });
+    for (const plugin of this.hosted) this.running.set(plugin.uuid, { plugin, runtimeId: "", stopping: true, pending: [] });
+  }
+
+  /**
+   * Pocket Deck's own settings for an action, else the profile's. A Stream Deck profile made from a plugin's
+   * inherits, on the page that plugin profile had, the settings Pocket Deck v4 kept for that profile's actions.
+   */
+  private settingsFor(profile: Profile, page: number, slot: Slot, context: string): JsonObject {
+    const own = this.store.actionSettings(context);
+    if (own) return own;
+    const legacy = profile.legacy;
+    const position = `${slot.controller}|${slot.column},${slot.row}`;
+    if (legacy && page === 0 && legacy.actions.get(position) === slot.action) {
+      const old = this.store.actionSettings(contextOf(`${legacy.plugin}/${legacy.entry}|${position}`));
+      if (old) {
+        this.store.setActionSettings(context, old);
+        return old;
+      }
+    }
+    return slot.settings;
   }
 
   /** Opens the WebSocket the plugins connect to. */
@@ -127,10 +271,11 @@ export class Deck {
     if (active === this.active) return;
     this.active = active;
     this.options.log(active ? "Hosting plugins" : "Resting: plugins stopped");
-    for (const plugin of this.plugins) {
+    for (const plugin of this.hosted) {
       if (active) this.launch(plugin);
-      else this.halt(plugin.uuid);
+      else void this.halt(plugin.uuid);
     }
+    if (active) this.builtinsAppear();
     this.emitSnapshot();
   }
 
@@ -140,7 +285,7 @@ export class Deck {
     this.publishing = publishing;
     if (!this.active) return;
     this.options.log(publishing ? "Plugins publish to the bus: restarting them" : "Stream Deck's plugins publish to the bus: restarting ours");
-    for (const plugin of this.plugins) {
+    for (const plugin of this.hosted) {
       void this.halt(plugin.uuid).then(() => {
         if (this.active) this.launch(plugin);
       });
@@ -150,7 +295,7 @@ export class Deck {
 
   async close(): Promise<void> {
     this.active = false;
-    await Promise.all(this.plugins.map((plugin) => this.halt(plugin.uuid)));
+    await Promise.all(this.hosted.map((plugin) => this.halt(plugin.uuid)));
     this.server?.close();
   }
 
@@ -158,31 +303,57 @@ export class Deck {
 
   selectProfile(id: string): void {
     const profile = this.profiles.find((candidate) => candidate.id === id);
-    if (profile) this.show(profile);
+    if (profile) this.show(profile, this.pages.get(profile.id) ?? 0);
+  }
+
+  /** Shows a page of the current profile; an index it doesn't have is ignored. */
+  selectPage(index: number): void {
+    if (this.current && index >= 0 && index < this.current.pages.length) this.show(this.current, index);
   }
 
   key(index: number, down: boolean): void {
-    const instance = this.visible("Keypad", index);
-    if (instance) this.sendAction(instance, down ? "keyDown" : "keyUp", this.payload(instance));
+    if (down) {
+      const instance = this.visible("Keypad", index);
+      if (!instance) return;
+      this.keysDown.set(index, instance);
+      if (instance.runs) this.sendAction(instance, "keyDown", this.payload(instance));
+      else if (instance.builtin) this.perform(instance, keyPress(instance.slot.action, instance.settings, instance.state));
+      else this.flash(instance, "alert");
+      return;
+    }
+    const instance = this.keysDown.get(index) ?? this.visible("Keypad", index);
+    this.keysDown.delete(index);
+    if (!instance || (!instance.runs && !instance.builtin)) return;
+    // Stream Deck moves an action with two or more states to the next one on release, and says so in keyUp.
+    if (stateCount(instance) > 1 && !instance.action?.disableAutomaticStates) {
+      instance.state = (instance.state + 1) % stateCount(instance);
+      this.updated(instance);
+    }
+    if (instance.runs) this.sendAction(instance, "keyUp", this.payload(instance));
   }
 
   dialRotate(index: number, ticks: number): void {
     const instance = this.visible("Encoder", index);
-    if (instance) this.sendAction(instance, "dialRotate", { ...this.payload(instance), ticks, pressed: this.dialsDown.has(index) });
+    if (!instance) return;
+    if (instance.runs) this.sendAction(instance, "dialRotate", { ...this.payload(instance), ticks, pressed: this.dialsDown.has(index) });
+    else this.perform(instance, instance.builtin ? dialTurn(instance.slot.action, instance.settings, ticks) : undefined);
   }
 
   dialPress(index: number, down: boolean): void {
-    const instance = this.visible("Encoder", index);
-    if (!instance) return;
-    if (down) this.dialsDown.add(index);
+    const instance = down ? this.visible("Encoder", index) : (this.dialsDown.get(index) ?? this.visible("Encoder", index));
+    if (down && instance) this.dialsDown.set(index, instance);
     else this.dialsDown.delete(index);
-    this.sendAction(instance, down ? "dialDown" : "dialUp", this.payload(instance));
+    if (!instance) return;
+    if (instance.runs) this.sendAction(instance, down ? "dialDown" : "dialUp", this.payload(instance));
+    else if (down) this.perform(instance, instance.builtin ? dialPush(instance.slot.action, instance.settings) : undefined);
   }
 
   /** A tap on a dial's part of the strip; x and y are in that dial's 200 × 100 canvas. */
   touch(index: number, hold: boolean, x: number, y: number): void {
     const instance = this.visible("Encoder", index);
-    if (instance) this.sendAction(instance, "touchTap", { ...this.payload(instance), hold, tapPos: [Math.round(x), Math.round(y)] });
+    if (!instance) return;
+    if (instance.runs) this.sendAction(instance, "touchTap", { ...this.payload(instance), hold, tapPos: [Math.round(x), Math.round(y)] });
+    else if (!instance.builtin) this.flash(instance, "alert");
   }
 
   /** A `pocketdeck://plugins/message/<uuid>/<path>?<query>` link, delivered as Stream Deck delivers its own. */
@@ -201,7 +372,7 @@ export class Deck {
     else run.pending.push(path);
   }
 
-  /** What waits on the deck-attention bus: a dot on the tab of each plugin it belongs to, and a count. */
+  /** What waits on the deck-attention bus: a dot on the tab of each profile using a plugin it belongs to, and a count. */
   setAttention(plugins: Set<string>, count: number, urgent: boolean): void {
     const same = [...plugins].sort().join() === [...this.attention].sort().join();
     if (same && count === this.attentionSummary.count && urgent === this.attentionSummary.urgent) return;
@@ -213,11 +384,16 @@ export class Deck {
   snapshot(): Snapshot {
     return {
       active: this.active,
-      profiles: this.profiles.map((profile) => ({ id: profile.id, title: profile.title, attention: this.attention.has(profile.plugin) })),
+      profiles: this.profiles.map((profile) => ({
+        id: profile.id,
+        title: profile.title,
+        attention: [...(this.profilePlugins.get(profile.id) ?? [])].some((uuid) => this.attention.has(uuid))
+      })),
       current: this.current?.id ?? null,
       keys: Array.from({ length: KEY_COUNT }, (_, index) => this.keyView(this.visible("Keypad", index))),
       dials: Array.from({ length: DIAL_COUNT }, (_, index) => this.dialView(this.visible("Encoder", index))),
-      attention: this.attentionSummary
+      attention: this.attentionSummary,
+      page: { index: this.currentPage(), count: this.current?.pages.length ?? 0 }
     };
   }
 
@@ -243,6 +419,7 @@ export class Deck {
       }
       return;
     }
+    if (!plugin.code) return;
     run.stopping = false;
     run.runtimeId = randomUUID().toUpperCase();
     const info = {
@@ -258,20 +435,20 @@ export class Deck {
       devices: [{ id: DEVICE_ID, ...DEVICE_INFO }],
       plugin: { uuid: plugin.uuid, version: plugin.version }
     };
-    const child = spawn(
-      this.options.nodePath,
-      [plugin.codePath, "-port", String(this.port), "-pluginUUID", run.runtimeId, "-registerEvent", "registerPlugin", "-info", JSON.stringify(info)],
-      {
-        cwd: plugin.dir,
-        env: { ...process.env, POCKET_DECK_LINKS: LINK_PREFIX, POCKET_DECK_PUBLISH: this.publishing ? "1" : "0" },
-        stdio: ["ignore", "pipe", "pipe"]
-      }
-    );
+    const args = ["-port", String(this.port), "-pluginUUID", run.runtimeId, "-registerEvent", "registerPlugin", "-info", JSON.stringify(info)];
+    // A native plugin is its own executable; a Node plugin runs on the Node that runs the host.
+    const [command, argv] = plugin.kind === "native" ? [plugin.code, args] : [this.options.nodePath, [plugin.code, ...args]];
+    const child = spawn(command, argv, {
+      cwd: plugin.dir,
+      env: { ...process.env, POCKET_DECK_LINKS: LINK_PREFIX, POCKET_DECK_PUBLISH: this.publishing ? "1" : "0" },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     run.child = child;
     const tag = plugin.uuid.split(".").pop() ?? plugin.uuid;
     for (const stream of [child.stdout, child.stderr]) {
       createInterface({ input: stream }).on("line", (line) => this.options.log(`[${tag}] ${line}`));
     }
+    child.on("error", (error) => this.options.log(`${plugin.name} couldn't start: ${error.message}`));
     child.on("exit", (code, signal) => {
       if (run.child !== child) return;
       run.child = undefined;
@@ -293,13 +470,16 @@ export class Deck {
     run.socket = undefined;
     run.pending = [];
     for (const instance of this.instances) {
-      if (instance.plugin.uuid !== uuid) continue;
-      delete instance.image;
+      if (instance.plugin?.uuid !== uuid) continue;
+      instance.images = [];
+      instance.titles = [];
+      instance.feedback = {};
       delete instance.canvas;
-      instance.trigger = { ...instance.plugin.actions.get(instance.slot.action)?.trigger };
+      delete instance.layout;
+      instance.trigger = { ...instance.action?.trigger };
     }
     const child = run.child;
-    if (!child || child.exitCode !== null) return;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise<void>((resolve) => {
       const force = setTimeout(() => child.kill("SIGKILL"), KILL_AFTER_MS);
       child.once("exit", () => {
@@ -335,8 +515,8 @@ export class Deck {
   private registered(run: Running): void {
     this.options.log(`${run.plugin.name} connected`);
     this.send(run, { event: "deviceDidConnect", device: DEVICE_ID, deviceInfo: DEVICE_INFO });
-    for (const instance of this.instances) {
-      if (instance.plugin === run.plugin && instance.profile === this.current) this.sendAction(instance, "willAppear", this.payload(instance));
+    for (const instance of this.onView()) {
+      if (instance.plugin === run.plugin && instance.runs) this.sendAction(instance, "willAppear", this.payload(instance));
     }
     for (const url of run.pending.splice(0)) this.send(run, { event: "didReceiveDeepLink", payload: { url } });
   }
@@ -346,30 +526,44 @@ export class Deck {
   private command(run: Running, message: JsonObject): void {
     const event = stringField(message, "event");
     const context = stringField(message, "context") ?? "";
-    const payload = message.payload;
+    const payload = isObject(message.payload) ? message.payload : undefined;
     const id = stringField(message, "id");
-    const instance = this.byContext.get(context);
+    const found = this.byContext.get(context);
+    // A plugin speaks only for its own actions.
+    const instance = found?.plugin === run.plugin ? found : undefined;
     switch (event) {
       case "setImage":
-        if (!instance || !isObject(payload)) return;
-        instance.image = stringField(payload, "image");
+      case "setTitle": {
+        if (!instance || !payload) return;
+        const list = event === "setImage" ? instance.images : instance.titles;
+        const value = stringField(payload, event === "setImage" ? "image" : "title");
+        const state = numberField(payload, "state");
+        const target = event === "setImage" && value === "" ? undefined : value;
+        if (state !== undefined && Number.isInteger(state) && state >= 0) list[state] = target;
+        else list.splice(0, list.length, ...Array.from({ length: stateCount(instance) }, () => target));
         this.updated(instance);
         return;
+      }
       case "setFeedback": {
-        if (!instance || !isObject(payload)) return;
-        const canvas = payload["full-canvas"];
-        const value = typeof canvas === "string" ? canvas : isObject(canvas) ? stringField(canvas, "value") : undefined;
-        if (value !== undefined) instance.canvas = value;
+        if (!instance || !payload) return;
+        this.feedbackSent(instance, payload);
+        this.updated(instance);
+        return;
+      }
+      case "setFeedbackLayout": {
+        const layout = payload ? stringField(payload, "layout") : undefined;
+        if (!instance || !layout) return;
+        instance.layout = layout;
         this.updated(instance);
         return;
       }
       case "setTriggerDescription":
-        if (!instance || !isObject(payload)) return;
-        instance.trigger = { ...instance.plugin.actions.get(instance.slot.action)?.trigger, ...definedStrings(payload) };
+        if (!instance || !payload) return;
+        instance.trigger = { ...instance.action?.trigger, ...definedStrings(payload) };
         this.updated(instance);
         return;
       case "setSettings":
-        if (!instance || !isObject(payload)) return;
+        if (!instance || !payload) return;
         instance.settings = payload;
         this.store.setActionSettings(instance.context, payload);
         return;
@@ -380,7 +574,7 @@ export class Deck {
         if (instance) this.sendAction(instance, "didReceiveResources", this.payload(instance), id);
         return;
       case "setGlobalSettings":
-        if (isObject(payload)) this.store.setGlobalSettings(run.plugin.uuid, payload);
+        if (payload) this.store.setGlobalSettings(run.plugin.uuid, payload);
         return;
       case "getGlobalSettings":
         this.send(run, { event: "didReceiveGlobalSettings", payload: { settings: this.store.globalSettings(run.plugin.uuid) }, ...(id ? { id } : {}) });
@@ -389,26 +583,28 @@ export class Deck {
         this.send(run, { event: "didReceiveSecrets", payload: { secrets: {} } });
         return;
       case "setState": {
-        const state = isObject(payload) ? numberField(payload, "state") : undefined;
-        if (instance && state !== undefined) instance.state = state;
+        const state = payload ? numberField(payload, "state") : undefined;
+        if (!instance || state === undefined || !Number.isInteger(state) || state < 0 || state >= stateCount(instance)) return;
+        instance.state = state;
+        this.updated(instance);
         return;
       }
       case "showAlert":
       case "showOk":
-        if (instance?.profile === this.current) {
-          this.emit({ type: "flash", target: instance.slot.controller === "Keypad" ? "key" : "dial", index: instance.index, kind: event === "showOk" ? "ok" : "alert" });
-        }
+        if (instance) this.flash(instance, event === "showOk" ? "ok" : "alert");
         return;
       case "openUrl": {
-        const url = isObject(payload) ? stringField(payload, "url") : undefined;
-        if (url) execFile("open", [url], (error) => error && this.options.log(`openUrl failed: ${error.message}`));
+        const url = payload ? stringField(payload, "url") : undefined;
+        if (url) this.options.executor.open(url);
         return;
       }
-      case "switchToProfile":
-        this.switchFromPlugin(run.plugin, isObject(payload) ? stringField(payload, "profile") : undefined);
+      case "switchToProfile": {
+        const page = payload ? numberField(payload, "page") : undefined;
+        this.switchFromPlugin(run.plugin, payload ? stringField(payload, "profile") : undefined, page);
         return;
+      }
       case "logMessage": {
-        const text = isObject(payload) ? stringField(payload, "message") : undefined;
+        const text = payload ? stringField(payload, "message") : undefined;
         if (text) this.options.log(`[${run.plugin.name}] ${text}`);
         return;
       }
@@ -416,42 +612,158 @@ export class Deck {
         // Pocket Deck has no property inspector; a plugin that knows it runs here describes its keys this way.
         if (instance) this.glanceSent(run, instance, glanceOf(payload));
         return;
-      case "setTitle":
-      case "setFeedbackLayout":
       case "setResources":
-        // Pocket Deck draws only images and canvases.
         return;
       default:
         this.options.log(`${run.plugin.name} sent ${event ?? "a message without an event"}, which Pocket Deck ignores`);
     }
   }
 
-  /** A plugin may switch to its own profiles; with no profile, back to where the deck was before. */
-  private switchFromPlugin(plugin: Plugin, name: string | undefined): void {
-    const target = name ? this.profiles.find((profile) => profile.plugin === plugin.uuid && profile.name === name) : this.previous;
-    if (target) this.show(target);
-    else this.options.log(`${plugin.name} asked for profile ${name ?? "(previous)"}, which isn't there`);
+  /** setFeedback: a full canvas, or layout items (each a value, or an object with one) merged into what the dial shows. */
+  private feedbackSent(instance: Instance, payload: JsonObject): void {
+    const item = (key: string): unknown => (isObject(payload[key]) ? payload[key].value : payload[key]);
+    const canvas = item("full-canvas");
+    if (typeof canvas === "string") instance.canvas = canvas;
+    const title = item("title");
+    if (typeof title === "string") instance.feedback.title = title;
+    const value = item("value");
+    if (typeof value === "string" || typeof value === "number") instance.feedback.value = String(value);
+    const indicator = item("indicator");
+    if (typeof indicator === "number" && Number.isFinite(indicator)) instance.feedback.indicator = Math.max(0, Math.min(100, indicator));
+    const icon = item("icon");
+    if (typeof icon === "string" && instance.plugin) {
+      const image = icon.startsWith("data:") ? icon : imageData(findImage(instance.plugin.dir, icon));
+      if (image) instance.feedback.icon = image;
+    }
   }
 
-  private show(profile: Profile): void {
-    if (profile === this.current) return;
-    for (const instance of this.instances) {
-      if (instance.profile === this.current) this.sendAction(instance, "willDisappear", this.payload(instance));
+  /** A plugin may switch to its own profiles (or the Stream Deck profile made from one); with no profile, back to where the deck was before. */
+  private switchFromPlugin(plugin: Plugin, name: string | undefined, page: number | undefined): void {
+    const target = name
+      ? this.profiles.find(
+          (profile) => (profile.plugin === plugin.uuid && profile.entry === name) || (profile.legacy?.plugin === plugin.uuid && profile.legacy.entry === name)
+        )
+      : this.previous;
+    if (!target) {
+      this.options.log(`${plugin.name} asked for profile ${name ?? "(previous)"}, which isn't there`);
+      return;
     }
-    this.previous = this.current;
+    const index = page !== undefined && Number.isInteger(page) && page >= 0 && page < target.pages.length ? page : (this.pages.get(target.id) ?? 0);
+    this.show(target, index);
+  }
+
+  private show(profile: Profile, page: number): void {
+    if (profile === this.current && page === this.currentPage()) return;
+    for (const instance of this.onView()) if (instance.runs) this.sendAction(instance, "willDisappear", this.payload(instance));
+    if (profile !== this.current) this.previous = this.current;
     this.current = profile;
+    this.pages.set(profile.id, page);
     this.store.profile = profile.id;
-    this.dialsDown.clear();
-    for (const instance of this.instances) {
-      if (instance.profile === profile) this.sendAction(instance, "willAppear", this.payload(instance));
-    }
+    for (const instance of this.onView()) if (instance.runs) this.sendAction(instance, "willAppear", this.payload(instance));
+    this.builtinsAppear();
     this.emitSnapshot();
+  }
+
+  // ---- Built-in actions
+
+  /** Built-ins that show something live start showing it. */
+  private builtinsAppear(): void {
+    for (const instance of this.onView()) {
+      if (!instance.parent && instance.slot.controller === "Encoder" && isVolumeDial(instance.slot.action, instance.settings)) this.readVolume(instance);
+    }
+  }
+
+  private readVolume(instance: Instance): void {
+    void this.options.executor.volume().then((volume) => {
+      if (volume === undefined) return;
+      instance.feedback = { title: "Volume", value: `${Math.round(volume)}%`, indicator: Math.max(0, Math.min(100, volume)) };
+      instance.layout = VOLUME_LAYOUT;
+      this.updated(instance);
+    });
+  }
+
+  /** Does what a built-in action does; undefined effects mean Pocket Deck can't, which the key or dial shows. */
+  private perform(instance: Instance, effects: Effect[] | undefined): void {
+    if (!effects) {
+      this.flash(instance, "alert");
+      return;
+    }
+    for (const effect of effects) {
+      switch (effect.kind) {
+        case "open":
+          this.options.executor.open(effect.target);
+          break;
+        case "system":
+          this.options.executor.system(effect.command);
+          break;
+        case "page": {
+          const count = this.current?.pages.length ?? 0;
+          if (!this.current || !count) break;
+          const page = this.currentPage();
+          const next = effect.to === "next" ? (page + 1) % count : effect.to === "previous" ? (page - 1 + count) % count : effect.to;
+          this.selectPage(next);
+          break;
+        }
+        case "profile":
+          this.rotateProfile(effect.uuid, effect.page);
+          break;
+        case "routine":
+          void this.runRoutine(instance);
+          break;
+        case "volume":
+          setTimeout(() => this.readVolume(instance), VOLUME_SETTLE_MS).unref();
+          break;
+      }
+    }
+  }
+
+  /** Switch Profile: the next shown profile, or the Stream Deck profile it names when that one is shown. */
+  private rotateProfile(uuid: string, page: number | undefined): void {
+    const target = uuid
+      ? this.profiles.find((profile) => profile.id.toUpperCase() === `SD:${uuid.toUpperCase()}`)
+      : this.profiles[(this.profiles.indexOf(this.current ?? this.profiles[0]) + 1) % this.profiles.length];
+    if (!target) {
+      this.options.log(`Switch Profile names a profile that isn't shown: ${uuid}`);
+      return;
+    }
+    this.show(target, page !== undefined && page < target.pages.length ? page : (this.pages.get(target.id) ?? 0));
+  }
+
+  /** A multi action's steps in order: built-ins as on a key, plugin actions pressed and released, delays waited. */
+  private async runRoutine(instance: Instance): Promise<void> {
+    const steps = instance.state === 1 && instance.routineAlt.length ? instance.routineAlt : instance.routine;
+    for (const step of steps) {
+      if (step.slot.action === DELAY) {
+        const delay = numberField(step.settings, "Delay") ?? 0;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, delay)));
+      } else if (step.runs) {
+        this.sendAction(step, "keyDown", this.payload(step));
+        this.sendAction(step, "keyUp", this.payload(step));
+      } else if (step.builtin) {
+        this.perform(step, keyPress(step.slot.action, step.settings, step.state));
+      } else {
+        this.flash(step, "alert");
+      }
+    }
   }
 
   // ---- Helpers
 
-  private visible(controller: Slot["controller"], index: number): Instance | undefined {
-    return this.instances.find((instance) => instance.profile === this.current && instance.slot.controller === controller && instance.index === index);
+  private currentPage(): number {
+    return this.current ? (this.pages.get(this.current.id) ?? 0) : 0;
+  }
+
+  private pageView(): Instance[] {
+    return this.current ? (this.pageInstances.get(this.current.id)?.[this.currentPage()] ?? []) : [];
+  }
+
+  /** The actions on show and the steps of the multi actions among them. */
+  private onView(): Instance[] {
+    return this.pageView().flatMap((instance) => [instance, ...instance.routine, ...instance.routineAlt]);
+  }
+
+  private visible(controller: Controller, index: number): Instance | undefined {
+    return this.pageView().find((instance) => instance.slot.controller === controller && instance.index === index);
   }
 
   private payload(instance: Instance): JsonObject {
@@ -459,23 +771,83 @@ export class Deck {
       settings: instance.settings,
       coordinates: { column: instance.slot.column, row: instance.slot.row },
       controller: instance.slot.controller,
-      isInMultiAction: false,
+      isInMultiAction: instance.parent !== undefined,
       state: instance.state,
       resources: {}
     };
   }
 
+  /** The image for the current state: the plugin's, the profile's, the action's state image, then its icon. */
+  private image(instance: Instance): string | undefined {
+    const state = instance.state;
+    const builtinIcon =
+      instance.slot.action === MULTIMEDIA && instance.plugin ? findImage(instance.plugin.dir, mediaIcon(instance.settings, instance.slot.controller)) : undefined;
+    return (
+      instance.images[state] ??
+      imageData(instance.slot.states[state]?.image) ??
+      imageData(builtinIcon) ??
+      imageData(instance.action?.states[state]?.image) ??
+      imageData(instance.action?.icon)
+    );
+  }
+
+  /** The title for the current state, styled by the profile, else the manifest; absent when hidden or empty. */
+  private title(instance: Instance): KeyTitle | undefined {
+    const state = instance.state;
+    const own = instance.slot.states[state] ?? {};
+    const linked = instance.slot.linkedTitle ? instance.slot.states[0] : undefined;
+    const manifest: StateStyle = instance.action?.states[state] ?? {};
+    if ((own.showTitle ?? manifest.showTitle) === false) return undefined;
+    const text =
+      instance.slot.action === PAGE_INDICATOR && this.current
+        ? `${this.currentPage() + 1}/${this.current.pages.length}`
+        : (instance.titles[state] ?? own.title ?? linked?.title ?? manifest.title);
+    if (!text) return undefined;
+    const family = own.family ?? manifest.family;
+    return {
+      text,
+      align: own.align ?? manifest.align ?? "bottom",
+      size: own.size ?? manifest.size ?? 12,
+      color: own.color ?? manifest.color ?? "#ffffff",
+      bold: own.bold ?? manifest.bold ?? false,
+      italic: own.italic ?? manifest.italic ?? false,
+      underline: own.underline ?? manifest.underline ?? false,
+      outline: own.outline ?? manifest.outline ?? 2,
+      ...(family ? { family } : {})
+    };
+  }
+
   private keyView(instance: Instance | undefined): KeyView {
-    return { ...(instance?.image ? { image: instance.image } : {}), ...(instance && instance.glance !== undefined ? { glance: instance.glance } : {}) };
+    if (!instance) return {};
+    const image = this.image(instance);
+    const title = this.title(instance);
+    const name = instance.slot.name ?? instance.action?.name;
+    return {
+      ...(image ? { image } : {}),
+      ...(instance.glance !== undefined ? { glance: instance.glance } : {}),
+      ...(title ? { title } : {}),
+      ...(name ? { name } : {})
+    };
   }
 
   private dialView(instance: Instance | undefined): DialView {
     if (!instance) return { trigger: {}, present: false };
+    // Until its plugin says otherwise, a dial shows its action's icon and title, as Stream Deck's layouts do; a
+    // built-in dial is named by what it does ("Volume"), not by its action ("Multimedia").
+    const title = this.title(instance)?.text ?? (instance.builtin ? instance.trigger.rotate : undefined) ?? instance.action?.name ?? instance.slot.name;
+    const icon = this.image(instance);
+    const feedback: DialFeedback = {
+      layout: instance.layout ?? instance.action?.layout ?? DEFAULT_LAYOUT,
+      ...(title ? { title } : {}),
+      ...(icon ? { icon } : {}),
+      ...instance.feedback
+    };
     return {
       trigger: instance.trigger,
       present: true,
       ...(instance.canvas ? { canvas: instance.canvas } : {}),
-      ...(instance.dialGlance ? { glance: instance.dialGlance } : {})
+      ...(instance.dialGlance ? { glance: instance.dialGlance } : {}),
+      feedback
     };
   }
 
@@ -506,15 +878,22 @@ export class Deck {
     this.badGlances.add(run.plugin.uuid);
   }
 
+  /** Flashes the key or dial on show that an action (or the multi action it is a step of) is on. */
+  private flash(instance: Instance, kind: "alert" | "ok"): void {
+    const shown = instance.parent ?? instance;
+    if (!this.pageView().includes(shown)) return;
+    this.emit({ type: "flash", target: shown.slot.controller === "Keypad" ? "key" : "dial", index: shown.index, kind });
+  }
+
   private updated(instance: Instance): void {
-    if (instance.profile !== this.current) return;
+    if (!this.pageView().includes(instance)) return;
     if (instance.slot.controller === "Keypad") this.emit({ type: "key", index: instance.index, key: this.keyView(instance) });
     else this.emit({ type: "dial", index: instance.index, dial: this.dialView(instance) });
   }
 
   private sendAction(instance: Instance, event: string, payload: JsonObject, id?: string): void {
-    const run = this.running.get(instance.plugin.uuid);
-    if (!run) return;
+    const run = instance.plugin ? this.running.get(instance.plugin.uuid) : undefined;
+    if (!run || !instance.runs) return;
     this.send(run, { event, action: instance.slot.action, context: instance.context, device: DEVICE_ID, payload, ...(id ? { id } : {}) });
   }
 
@@ -525,6 +904,17 @@ export class Deck {
   private emit(message: HostMessage): void {
     for (const listener of this.listeners) listener(message);
   }
+}
+
+/** An action's context: the first 32 hex digits of the SHA-256 of where it is placed. */
+export function contextOf(key: string): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 32);
+}
+
+/** How many states an action has: the profile's, the manifest's, and a multi action switch's two. */
+function stateCount(instance: Instance): number {
+  const routineSwitch = instance.routineAlt.length > 0 ? 2 : 1;
+  return Math.max(instance.slot.states.length, instance.action?.states.length ?? 0, routineSwitch);
 }
 
 function definedStrings(value: JsonObject): Trigger {

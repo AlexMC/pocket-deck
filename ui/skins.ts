@@ -41,7 +41,12 @@ function shownOf(key: KeyView | undefined, index: number): Shown {
   if (key?.glance) return key.glance;
   // A plugin that describes its keys left this one blank, whatever (black) picture it drew.
   if (key?.glance === null) return { tag: "", title: "", state: "", tone: "empty", glyph: "", blank: true };
-  if (key?.image) return { tag: "", title: `Key ${index + 1}`, state: "", tone: "info", glyph: "", picture: key.image };
+  // Without a glance, a key is what Stream Deck shows on it: its title names it (else its action), its picture
+  // stands for it.
+  if (key?.image || key?.title) {
+    const title = key.title?.text.replace(/\s+/g, " ").trim();
+    return { tag: "", title: title || key.name || `Key ${index + 1}`, state: "", tone: "info", glyph: "", picture: key.image };
+  }
   return { tag: "", title: "", state: "", tone: "empty", glyph: "", blank: true };
 }
 
@@ -182,7 +187,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   const statusText = () =>
     note?.text ??
     (snapshot?.dials ?? [])
-      .map((dial) => (dial.present ? dial.glance?.line : undefined))
+      // A dial its plugin doesn't describe speaks with its own feedback, "title value", as on the strip.
+      .map((dial) => (dial.present ? dial.glance?.line ?? [dial.feedback?.title, dial.feedback?.value].filter(Boolean).join(" ") : undefined))
       .filter((line): line is string => Boolean(line))
       .join(" · ");
 

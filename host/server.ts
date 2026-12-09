@@ -192,6 +192,8 @@ function handle(deck: Deck, message: UiMessage): void {
       return deck.touch(message.index, message.hold, message.x, message.y);
     case "profile":
       return deck.selectProfile(message.id);
+    case "page":
+      return deck.selectPage(message.index);
   }
 }
 
@@ -264,6 +266,9 @@ export function parseUiMessage(value: unknown): UiMessage | undefined {
       const id = stringField(value, "id");
       return id ? { type: "profile", id } : undefined;
     }
+    case "page":
+      // Any page index; the deck ignores one the current profile doesn't have.
+      return index !== undefined && Number.isInteger(index) && index >= 0 ? { type: "page", index } : undefined;
     default:
       return undefined;
   }

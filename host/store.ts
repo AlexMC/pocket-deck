@@ -1,6 +1,6 @@
 // Pocket Deck keeps its own settings, separate from the Stream Deck app's: each action's settings, each
 // plugin's global settings, the profile on show, and the Macs paired with this station. Written atomically,
-// a moment after a change. (Each panel keeps its own size, on its own Mac.) The plugins to host are chosen in
+// a moment after a change. (Each panel keeps its own size, on its own Mac.) The profiles to show are chosen in
 // the app's menu and kept in config.json.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -12,17 +12,18 @@ export function stateDir(): string {
   return process.env.POCKET_DECK_STATE_DIR ?? join(homedir(), "Library/Application Support/Pocket Deck");
 }
 
-/** The plugin UUIDs chosen to host (`config.json` `plugins`); null until a choice is made, which means every one it can run. */
-export function chosenPlugins(dir = stateDir()): string[] | null {
+/** The profile ids chosen to show (`config.json` `profiles`); null until a choice is made, which means every Stream Deck profile. */
+export function chosenProfiles(dir = stateDir()): string[] | null {
   const config = readJson(join(dir, "config.json"));
-  const plugins = isObject(config) ? config.plugins : undefined;
-  return Array.isArray(plugins) && plugins.every((plugin) => typeof plugin === "string") ? plugins : null;
+  const profiles = isObject(config) ? config.profiles : undefined;
+  return Array.isArray(profiles) && profiles.every((id) => typeof id === "string") ? profiles : null;
 }
 
-/** Saves the plugins to host, keeping anything else in `config.json`. */
-export function choosePlugins(uuids: readonly string[], dir = stateDir()): void {
+/** Saves the profiles to show, keeping anything else in `config.json` but the plugin choice it replaces. */
+export function chooseProfiles(ids: readonly string[], dir = stateDir()): void {
   const config = readJson(join(dir, "config.json"));
-  writeAtomically(dir, "config.json", { ...(isObject(config) ? config : {}), plugins: [...new Set(uuids)].sort() });
+  const { plugins: _, ...rest } = isObject(config) ? config : {};
+  writeAtomically(dir, "config.json", { ...rest, profiles: [...new Set(ids)] });
 }
 
 export type PairedMac = { hash: string; name: string; paired: string };

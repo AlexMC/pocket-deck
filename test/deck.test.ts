@@ -1,37 +1,88 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Deck } from "../host/deck.ts";
+import type { Executor, SystemCommand } from "../host/builtins.ts";
+import { contextOf, Deck, type Library } from "../host/deck.ts";
 import { isObject, parseJson, type JsonObject } from "../host/guards.ts";
-import type { Snapshot } from "../host/messages.ts";
-import { discoverPlugins, readProfile } from "../host/plugins.ts";
-import { choosePlugins, chosenPlugins, Store } from "../host/store.ts";
+import type { HostMessage, Snapshot } from "../host/messages.ts";
+import { discoverPlugins } from "../host/plugins.ts";
+import { offeredProfiles, profileChoices, readStreamDeckProfiles, readZipProfile, shownProfiles } from "../host/profiles.ts";
+import { chooseProfiles, chosenProfiles, Store } from "../host/store.ts";
 import { allowedOrigin, isTailscale, parseUiMessage } from "../host/server.ts";
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "fixture-plugin.js");
 const UUID = "test.plugin";
+const NATIVE = "test.native";
+const MINE = "11111111-1111-4111-8111-111111111111";
+const THREE = "33333333-3333-4333-8333-333333333333";
+const PAGE_ONE = "aaaaaaaa-0000-4000-8000-000000000001";
+const PAGE_TWO = "aaaaaaaa-0000-4000-8000-000000000002";
+const ONE = `plugin:${UUID}/profiles/One`;
+const TWO = `plugin:${UUID}/profiles/Two`;
+const OFF_PNG = Buffer.from("off picture");
+const ON_PNG = Buffer.from("on picture");
+const png = (bytes: Buffer) => `data:image/png;base64,${bytes.toString("base64")}`;
 const root = mkdtempSync(join(tmpdir(), "pocket-deck-test-"));
 const lines: string[] = [];
+const flashes: Extract<HostMessage, { type: "flash" }>[] = [];
+const opened: string[] = [];
+const commands: SystemCommand[] = [];
 let deck: Deck;
 let store: Store;
+let library: Library;
 
-/** Writes a .streamDeckProfile zip: a header naming the current page, and that page's actions. */
-function writeProfile(pluginDir: string, name: string, actions: Record<string, { controller: string; uuid: string; settings: object }>): void {
-  const staging = mkdtempSync(join(root, "profile-"));
-  const page = join(staging, "P.sdProfile/Profiles/ABCD");
-  mkdirSync(page, { recursive: true });
-  writeFileSync(join(staging, "P.sdProfile/manifest.json"), JSON.stringify({ Name: `${name}+`, Pages: { Current: "abcd" } }));
-  const controllers = ["Keypad", "Encoder"].map((type) => ({
+/** Keyed by "column,row", or by any name with the position in `at` (a key and a dial can share a position). */
+type Placed = { controller: string; uuid: string; at?: string; settings?: object; states?: object[] };
+const controllers = (actions: Record<string, Placed>) =>
+  ["Keypad", "Encoder"].map((type) => ({
     Type: type,
-    Actions: Object.fromEntries(Object.entries(actions).filter(([, action]) => action.controller === type).map(([position, action]) => [position, { UUID: action.uuid, Settings: action.settings }]))
+    Actions: Object.fromEntries(
+      Object.entries(actions)
+        .filter(([, action]) => action.controller === type)
+        .map(([position, action]) => [action.at ?? position, { UUID: action.uuid, Settings: action.settings ?? {}, States: action.states ?? [{}], State: 0 }])
+    )
   }));
-  writeFileSync(join(page, "manifest.json"), JSON.stringify({ Controllers: controllers }));
+
+/** Writes a .streamDeckProfile zip: a header naming its page, and that page's actions. */
+function writeProfile(pluginDir: string, name: string, actions: Record<string, Placed>, page = { id: "abcd", folder: "ABCD" }): void {
+  const staging = mkdtempSync(join(root, "profile-"));
+  const folder = join(staging, `P.sdProfile/Profiles/${page.folder}`);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(staging, "P.sdProfile/manifest.json"), JSON.stringify({ Name: `${name}+`, Pages: { Current: page.id, Pages: [page.id] } }));
+  writeFileSync(join(folder, "manifest.json"), JSON.stringify({ Controllers: controllers(actions) }));
   mkdirSync(join(pluginDir, "profiles"), { recursive: true });
   execFileSync("zip", ["-qr", join(pluginDir, `profiles/${name}.streamDeckProfile`), "P.sdProfile"], { cwd: staging });
+}
+
+/** Writes a Stream Deck app profile folder (ProfilesV3) with its pages, each a map of placed actions and images. */
+function writeStreamDeckProfile(uuid: string, name: string, pages: { id: string; actions: Record<string, Placed>; images?: Record<string, Buffer> }[], model = "20GBD9901"): void {
+  const dir = join(root, "profiles", `${uuid}.sdProfile`);
+  const template = "ffffffff-0000-4000-8000-00000000000f";
+  for (const page of [...pages, { id: template, actions: {} }]) {
+    const folder = join(dir, "Profiles", page.id.toUpperCase());
+    mkdirSync(join(folder, "Images"), { recursive: true });
+    writeFileSync(join(folder, "manifest.json"), JSON.stringify({ Controllers: controllers(page.actions) }));
+    for (const [file, bytes] of Object.entries("images" in page ? (page.images ?? {}) : {})) writeFileSync(join(folder, "Images", file), bytes);
+  }
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ Name: name, Device: { Model: model }, Pages: { Current: pages[0].id, Default: template, Pages: pages.map((page) => page.id) } }));
+}
+
+function writePlugin(uuid: string, manifest: object): string {
+  const dir = join(root, "plugins", `${uuid}.sdPlugin`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ UUID: uuid, Name: uuid, Version: "1.0.0.0", ...manifest }));
+  return dir;
+}
+
+/** A built-in plugin as Stream Deck's bundle has it: no UUID in the manifest, no code. */
+function writeBuiltin(uuid: string, actions: string[]): void {
+  const dir = join(root, "builtins", `${uuid}.sdPlugin`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ Name: uuid, Actions: actions.map((action) => ({ UUID: action, Name: action, States: [{}] })) }));
 }
 
 /** Waits for a condition, rechecked whenever the plugin logs or the deck reports a change; node:test times the wait out. */
@@ -56,46 +107,124 @@ function changed(): void {
 }
 const TIMEOUT = { timeout: 15_000 };
 
-/** Payloads of the events the fake plugin received, oldest first. */
-function received(event: string): JsonObject[] {
+/** The events a fake plugin received, oldest first. */
+function messages(event: string, plugin = UUID): JsonObject[] {
   return lines
     .filter((line) => line.includes("EVENT "))
     .map((line) => parseJson(line.slice(line.indexOf("EVENT ") + 6)))
-    .filter((message): message is JsonObject => isObject(message) && message.event === event)
-    .map((message) => (isObject(message.payload) ? message.payload : {}));
+    .filter((message): message is JsonObject => isObject(message) && message.event === event && message.to === plugin);
 }
+/** Their payloads. */
+function received(event: string, plugin = UUID): JsonObject[] {
+  return messages(event, plugin).map((message) => (isObject(message.payload) ? message.payload : {}));
+}
+
+const executor: Executor = {
+  open: (target) => {
+    opened.push(target);
+    changed();
+  },
+  system: (command) => {
+    commands.push(command);
+    changed();
+  },
+  volume: async () => 40
+};
 
 let snapshot: Snapshot;
 
 before(async () => {
-  const pluginDir = join(root, "plugins", `${UUID}.sdPlugin`);
-  mkdirSync(pluginDir, { recursive: true });
-  writeFileSync(join(pluginDir, "manifest.json"), JSON.stringify({
-    UUID,
+  const pluginDir = writePlugin(UUID, {
     Name: "Test",
-    Version: "1.0.0.0",
     CodePath: FIXTURE,
     Actions: [
       { UUID: `${UUID}.key`, Name: "Key", Controllers: ["Keypad"] },
+      { UUID: `${UUID}.toggle`, Name: "Toggle", Controllers: ["Keypad"], States: [{}, {}] },
       { UUID: `${UUID}.dial`, Name: "Dial", Controllers: ["Encoder"], Encoder: { TriggerDescription: { Rotate: "Turn", Push: "Press" } } }
     ],
-    Profiles: [{ Name: "profiles/One", DeviceType: 7 }, { Name: "profiles/Two", DeviceType: 7 }, { Name: "profiles/Mini", DeviceType: 0 }]
-  }));
+    Profiles: ["One", "Two", "Three"].map((name) => ({ Name: `profiles/${name}`, DeviceType: 7 })).concat({ Name: "profiles/Mini", DeviceType: 0 })
+  });
   writeProfile(pluginDir, "One", {
     "3,1": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "seven" } },
-    "2,0": { controller: "Encoder", uuid: `${UUID}.dial`, settings: {} }
+    "2,0": { controller: "Encoder", uuid: `${UUID}.dial` }
   });
-  writeProfile(pluginDir, "Two", { "0,0": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "zero" } } });
-  // Two plugins it can't run: an HTML plugin, and a Node plugin with no Stream Deck+ profile.
-  for (const [uuid, codePath, profiles] of [["html.plugin", "index.html", [{ Name: "profiles/One", DeviceType: 7 }]], ["mini.plugin", "bin/plugin.js", [{ Name: "profiles/Mini", DeviceType: 0 }]]] as const) {
-    mkdirSync(join(root, "plugins", `${uuid}.sdPlugin`), { recursive: true });
-    writeFileSync(join(root, "plugins", `${uuid}.sdPlugin`, "manifest.json"), JSON.stringify({ UUID: uuid, Name: uuid, CodePath: codePath, Actions: [], Profiles: profiles }));
-  }
+  // Plugins name page folders by the page UUID in base32hex, plus a letter.
+  writeProfile(pluginDir, "Two", { "0,0": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "zero" } } }, { id: "9cb0b89b-2b37-43c2-9f08-7a31be82bd56", folder: "JIOBH6PB6T1S57O8F8ORT0LTAOZ" });
+  writeProfile(pluginDir, "Three", {
+    "0,0": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "three" } },
+    "1,0": { controller: "Keypad", uuid: `${UUID}.key` }
+  });
+  // A native plugin: an executable launched directly (here a script that runs the fixture).
+  const nativeDir = writePlugin(NATIVE, { Name: "Native", CodePathMac: "run", CodePath: "run.exe", Actions: [{ UUID: `${NATIVE}.act`, Name: "Act" }] });
+  writeFileSync(join(nativeDir, "run"), `#!/bin/sh\nexec "${process.execPath}" "${FIXTURE}" "$@"\n`);
+  chmodSync(join(nativeDir, "run"), 0o755);
+  writePlugin("html.plugin", { CodePath: "index.html", Actions: [{ UUID: "html.plugin.act", Name: "Web" }] });
+
+  writeBuiltin("com.elgato.streamdeck.system.website", ["com.elgato.streamdeck.system.website"]);
+  writeBuiltin("com.elgato.streamdeck.system.hotkey", ["com.elgato.streamdeck.system.hotkey"]);
+  writeBuiltin("com.elgato.streamdeck.system.multimedia", ["com.elgato.streamdeck.system.multimedia"]);
+  writeBuiltin("com.elgato.streamdeck.page", ["com.elgato.streamdeck.page.next", "com.elgato.streamdeck.page.previous", "com.elgato.streamdeck.page.indicator"]);
+
+  writeStreamDeckProfile(MINE, "Mine+", [
+    {
+      id: PAGE_ONE,
+      images: { "off.png": OFF_PNG, "on.png": ON_PNG },
+      actions: {
+        "0,0": { controller: "Keypad", uuid: `${NATIVE}.act`, settings: { name: "native" } },
+        "1,0": { controller: "Keypad", uuid: "com.elgato.streamdeck.page.next" },
+        "2,0": {
+          controller: "Keypad",
+          uuid: `${UUID}.toggle`,
+          states: [
+            { Image: "Images/off.png", Title: "Off", TitleAlignment: "top", TitleColor: "#ff0000", FontStyle: "Bold", FontSize: 16 },
+            { Image: "Images/on.png", Title: "On" }
+          ]
+        },
+        "3,0": { controller: "Keypad", uuid: "com.elgato.streamdeck.system.website", settings: { path: "example.com" } },
+        "0,1": {
+          controller: "Keypad",
+          uuid: "com.elgato.streamdeck.system.hotkey",
+          settings: {
+            Hotkeys: [
+              { KeyCmd: true, KeyCtrl: false, KeyOption: false, KeyShift: true, NativeCode: 0, QTKeyCode: 65 },
+              { KeyCmd: false, KeyCtrl: false, KeyOption: false, KeyShift: false, NativeCode: 146, QTKeyCode: 33554431 }
+            ]
+          }
+        },
+        "1,1": { controller: "Keypad", uuid: "com.elgato.streamdeck.system.multimedia", settings: { actionIdx: 1 } },
+        "2,1": { controller: "Keypad", uuid: "html.plugin.act" },
+        "3,1": { controller: "Keypad", uuid: "com.elgato.streamdeck.page.indicator" },
+        volume: { controller: "Encoder", at: "0,0", uuid: "com.elgato.streamdeck.system.multimedia", settings: { actionIdx: 18 } }
+      }
+    },
+    {
+      id: PAGE_TWO,
+      actions: {
+        "0,0": { controller: "Keypad", uuid: "com.elgato.streamdeck.page.previous" },
+        "1,0": { controller: "Keypad", uuid: `${NATIVE}.act`, settings: { name: "two" } }
+      }
+    }
+  ]);
+  writeStreamDeckProfile(THREE, "Three+", [
+    {
+      id: "bbbbbbbb-0000-4000-8000-000000000001",
+      actions: {
+        "0,0": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "sd" } },
+        "1,0": { controller: "Keypad", uuid: `${NATIVE}.act`, settings: { name: "native" } }
+      }
+    }
+  ]);
+  // Not a Stream Deck+ profile: never offered.
+  writeStreamDeckProfile("22222222-2222-4222-8222-222222222222", "Classic", [{ id: PAGE_ONE, actions: {} }], "20GAT9901");
 
   const plugins = discoverPlugins(join(root, "plugins"));
+  const offered = offeredProfiles(readStreamDeckProfiles(join(root, "profiles")), plugins.flatMap((plugin) => plugin.profiles));
+  library = { profiles: shownProfiles(offered, [`sd:${MINE}`, ONE, TWO]), plugins, builtins: discoverPlugins(join(root, "builtins")) };
   store = new Store(join(root, "state"));
-  deck = new Deck(plugins, store, {
+  store.profile = ONE;
+  deck = new Deck(library, store, {
     nodePath: process.execPath,
+    executor,
     log: (line) => {
       lines.push(line);
       changed();
@@ -105,26 +234,52 @@ before(async () => {
     if (message.type === "snapshot") snapshot = message.snapshot;
     else if (message.type === "key") snapshot.keys[message.index] = message.key;
     else if (message.type === "dial") snapshot.dials[message.index] = message.dial;
+    else flashes.push(message);
     changed();
   });
   await deck.listen();
   deck.setActive(true);
 });
 
-test("finds the installed plugins it can run, and keeps the choice of which to host", () => {
-  assert.deepEqual(discoverPlugins(join(root, "plugins")).map((plugin) => plugin.uuid), [UUID]);
+after(async () => {
+  for (const waiter of waiters) console.error(`Still waiting for ${waiter.what}\n${lines.join("\n")}`);
+  await deck.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("finds every plugin and how it runs, and offers the Stream Deck+ profiles", () => {
+  assert.deepEqual(
+    discoverPlugins(join(root, "plugins")).map((plugin) => [plugin.uuid, plugin.kind]),
+    [["html.plugin", "html"], [NATIVE, "native"], [UUID, "node"]]
+  );
+  const plugins = discoverPlugins(join(root, "plugins"));
+  const offered = offeredProfiles(readStreamDeckProfiles(join(root, "profiles")), plugins.flatMap((plugin) => plugin.profiles));
+  // The user's own first, by name; then those plugins ship, without the one the user has a profile of.
+  assert.deepEqual(profileChoices(offered, shownProfiles(offered, null)), [
+    { id: `sd:${MINE}`, name: "Mine+", source: "Stream Deck", shown: true },
+    { id: `sd:${THREE}`, name: "Three+", source: "Stream Deck", shown: true },
+    { id: ONE, name: "One+", source: "Test", shown: false },
+    { id: TWO, name: "Two+", source: "Test", shown: false }
+  ]);
+  assert.deepEqual(library.profiles.map((profile) => profile.id), [`sd:${MINE}`, ONE, TWO]);
+  // The empty template page isn't one of the pages.
+  assert.deepEqual(library.profiles[0].pages.map((page) => page.id), [PAGE_ONE, PAGE_TWO]);
+});
+
+test("keeps the choice of profiles to show", () => {
   const dir = join(root, "choice");
-  // No choice yet: it hosts every plugin it can run.
-  assert.equal(chosenPlugins(dir), null);
+  // No choice yet: every Stream Deck profile.
+  assert.equal(chosenProfiles(dir), null);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ kept: true }));
-  choosePlugins(["b.plugin", "a.plugin", "b.plugin"], dir);
-  assert.deepEqual(chosenPlugins(dir), ["a.plugin", "b.plugin"]);
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ kept: true, plugins: ["old.plugin"] }));
+  chooseProfiles([TWO, `sd:${MINE}`, TWO], dir);
+  assert.deepEqual(chosenProfiles(dir), [TWO, `sd:${MINE}`]);
   const config = parseJson(readFileSync(join(dir, "config.json"), "utf8"));
   assert.ok(isObject(config) && config.kept === true, "the rest of config.json is kept");
-  // Choosing none is a choice: no plugins, not all of them.
-  choosePlugins([], dir);
-  assert.deepEqual(chosenPlugins(dir), []);
+  assert.ok(isObject(config) && !("plugins" in config), "the plugin choice it replaces is gone");
+  // Choosing none is a choice: no profiles, not all of them.
+  chooseProfiles([], dir);
+  assert.deepEqual(chosenProfiles(dir), []);
 });
 
 test("reads a profile zipped on Windows, whose entries are named with backslashes", () => {
@@ -136,19 +291,14 @@ test("reads a profile zipped on Windows, whose entries are named with backslashe
   }));
   const file = join(root, "windows.streamDeckProfile");
   execFileSync("zip", ["-q", file, "W.sdProfile\\manifest.json", "W.sdProfile\\Profiles\\PAGE\\manifest.json"], { cwd: staging });
-  const profile = readProfile(file, "w.plugin", "profiles/Windows");
+  const profile = readZipProfile(file, { uuid: "w.plugin", name: "W" }, "profiles/Windows");
   assert.equal(profile?.title, "WINDOWS");
-  assert.deepEqual(profile?.slots, [{ controller: "Keypad", column: 1, row: 0, action: "w.key", settings: { name: "one" } }]);
-});
-
-after(async () => {
-  for (const waiter of waiters) console.error(`Still waiting for ${waiter.what}\n${lines.join("\n")}`);
-  await deck.close();
-  rmSync(root, { recursive: true, force: true });
+  assert.equal(profile?.id, "plugin:w.plugin/profiles/Windows");
+  assert.deepEqual(profile?.pages[0].slots, [{ controller: "Keypad", column: 1, row: 0, action: "w.key", settings: { name: "one" }, state: 0, states: [], linkedTitle: true }]);
 });
 
 test("places actions from the Stream Deck+ profile and shows what the plugin draws", TIMEOUT, async () => {
-  assert.deepEqual(snapshot.profiles.map((profile) => profile.title), ["ONE", "TWO"]);
+  assert.deepEqual(snapshot.profiles.map((profile) => profile.title), ["MINE", "ONE", "TWO"]);
   await until(() => snapshot.keys[7].image === "data:key/seven", "the key image");
   await until(() => snapshot.dials[2].canvas === "data:dial", "the dial canvas");
   // setTriggerDescription (sent after the canvas) overrides the manifest's rotate text and keeps its push text.
@@ -186,28 +336,115 @@ test("delivers its pocketdeck:// links as Stream Deck deep links", TIMEOUT, asyn
 });
 
 test("restarts the plugins off the bus while Stream Deck's own copies are on it", TIMEOUT, async () => {
-  const launches = () => lines.filter((line) => line.includes("ENV ")).map((line) => parseJson(line.slice(line.indexOf("ENV ") + 4)));
-  assert.deepEqual(launches(), [{ publish: "1", links: "pocketdeck://plugins/message" }]);
+  const launches = () =>
+    lines
+      .filter((line) => line.includes("ENV "))
+      .map((line) => parseJson(line.slice(line.indexOf("ENV ") + 4)))
+      .filter((env) => isObject(env) && env.plugin === UUID);
+  assert.deepEqual(launches(), [{ plugin: UUID, publish: "1", links: "pocketdeck://plugins/message" }]);
   deck.setPublishing(false);
   await until(() => launches().length === 2 && received("deviceDidConnect").length === 2, "the restarted plugin");
-  assert.deepEqual(launches()[1], { publish: "0", links: "pocketdeck://plugins/message" });
+  assert.deepEqual(launches()[1], { plugin: UUID, publish: "0", links: "pocketdeck://plugins/message" });
   // Restarted once, not twice: one more willAppear per action on show.
   await until(() => snapshot.keys[7].image === "data:key/seven", "the redrawn key");
 });
 
 test("a key press can switch profile and save the action's settings", TIMEOUT, async () => {
   deck.key(7, true);
-  await until(() => snapshot.current === `${UUID}/profiles/Two`, "the profile switch");
+  await until(() => snapshot.current === TWO, "the profile switch");
   await until(() => snapshot.keys[0].image === "data:key/zero", "the new profile's key");
   // Its plugin describes its keys and left this one blank: the skins must not show its picture.
   await until(() => snapshot.keys[0].glance === null, "the blank key's glance");
+  // The release reaches the key that was pressed, though another profile is on show now.
+  deck.key(7, false);
+  const keyUp = await until(() => messages("keyUp")[0], "the keyUp");
+  assert.equal(keyUp.context, messages("keyDown")[0].context);
   assert.equal(received("willDisappear").length, 2);
-  await deck.close();
   store.flush();
   const state = parseJson(readFileSync(join(root, "state/state.json"), "utf8"));
   assert.ok(isObject(state) && isObject(state.actions));
-  assert.equal(state.profile, `${UUID}/profiles/Two`);
+  assert.equal(state.profile, TWO);
   assert.ok(Object.values(state.actions).some((settings) => isObject(settings) && settings.name === "pressed"));
+});
+
+test("shows a Stream Deck profile's images and titles, and runs its native plugin", TIMEOUT, async () => {
+  deck.selectProfile(`sd:${MINE}`);
+  assert.deepEqual(snapshot.page, { index: 0, count: 2 });
+  assert.equal(snapshot.keys[2].image, png(OFF_PNG));
+  assert.deepEqual(snapshot.keys[2].title, { text: "Off", align: "top", size: 16, color: "#ff0000", bold: true, italic: false, underline: false, outline: 2 });
+  assert.equal(snapshot.keys[7].title?.text, "1/2");
+  // The native plugin was launched directly, with Stream Deck's arguments, and draws its key.
+  const appear = await until(() => messages("willAppear", NATIVE)[0], "the native plugin's willAppear");
+  assert.equal(appear.action, `${NATIVE}.act`);
+  await until(() => snapshot.keys[0].image === "data:key/native", "the native plugin's key");
+  assert.ok(lines.some((line) => line.includes("html.plugin") && line.includes("HTML plugin")), "says why the web plugin's action can't run");
+});
+
+test("moves a two-state key to its next state on release, with the plugin's title for it", TIMEOUT, async () => {
+  deck.key(2, true);
+  deck.key(2, false);
+  const keyUp = await until(() => messages("keyUp").find((message) => message.action === `${UUID}.toggle`), "the toggle's keyUp");
+  assert.ok(isObject(keyUp.payload));
+  assert.equal(keyUp.payload.state, 1);
+  assert.equal(snapshot.keys[2].image, png(ON_PNG));
+  // The plugin titled state 1 when the key appeared; the profile's "On" is underneath.
+  await until(() => snapshot.keys[2].title?.text === "Lit", "the plugin's title for state 1");
+  assert.equal(snapshot.keys[2].title?.align, "bottom");
+});
+
+test("does Stream Deck's built-in actions, and flashes an action it can't run", TIMEOUT, async () => {
+  for (const index of [3, 4, 5, 6]) {
+    deck.key(index, true);
+    deck.key(index, false);
+  }
+  assert.deepEqual(opened, ["https://example.com"]);
+  assert.deepEqual(commands, [
+    { kind: "hotkey", keys: [{ keyCode: 0, command: true, control: false, option: false, shift: true }] },
+    { kind: "media", key: "playPause" }
+  ]);
+  assert.deepEqual(flashes, [{ type: "flash", target: "key", index: 6, kind: "alert" }]);
+  // The volume dial shows the volume, and turning it sends one key per tick.
+  const feedback = await until(() => snapshot.dials[0].feedback?.value === "40%" && snapshot.dials[0].feedback, "the volume");
+  assert.equal(feedback.title, "Volume");
+  assert.equal(feedback.indicator, 40);
+  deck.dialRotate(0, 2);
+  assert.deepEqual(commands.slice(2), [{ kind: "media", key: "volumeUp" }, { kind: "media", key: "volumeUp" }]);
+});
+
+test("changes page with Stream Deck's page actions and the panel's page dots", TIMEOUT, async () => {
+  deck.key(1, true);
+  deck.key(1, false);
+  assert.deepEqual(snapshot.page, { index: 1, count: 2 });
+  await until(() => snapshot.keys[1].image === "data:key/two", "the second page's native key");
+  const page = parseUiMessage({ type: "page", index: 0 });
+  assert.deepEqual(page, { type: "page", index: 0 });
+  deck.selectPage(0);
+  assert.deepEqual(snapshot.page, { index: 0, count: 2 });
+  await until(() => snapshot.keys[0].image === "data:key/native", "the first page's native key again");
+  // page.previous goes back from the second page.
+  deck.selectPage(1);
+  deck.key(0, true);
+  deck.key(0, false);
+  assert.equal(snapshot.page.index, 0);
+  deck.selectPage(5);
+  assert.equal(snapshot.page.index, 0);
+});
+
+test("a Stream Deck profile made from a plugin's keeps the settings Pocket Deck kept for it", async () => {
+  const dir = join(root, "state-migration");
+  mkdirSync(dir, { recursive: true });
+  const old = (position: string) => contextOf(`${UUID}/profiles/Three|Keypad|${position}`);
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ actions: { [old("0,0")]: { name: "pinned" }, [old("1,0")]: { name: "other" } } }));
+  const migrated = new Store(dir);
+  const plugins = discoverPlugins(join(root, "plugins"));
+  const offered = offeredProfiles(readStreamDeckProfiles(join(root, "profiles")), plugins.flatMap((plugin) => plugin.profiles));
+  const three = new Deck({ profiles: shownProfiles(offered, [`sd:${THREE}`]), plugins, builtins: [] }, migrated, { nodePath: process.execPath, executor, log: () => {} });
+  const context = (position: string) => contextOf(`sd:${THREE}|bbbbbbbb-0000-4000-8000-000000000001|Keypad|${position}`);
+  assert.deepEqual(migrated.actionSettings(context("0,0")), { name: "pinned" });
+  // A different action now sits where the old one was: it keeps the profile's settings.
+  assert.equal(migrated.actionSettings(context("1,0")), undefined);
+  await three.close();
+  migrated.flush();
 });
 
 test("accepts only well-formed panel input", () => {
@@ -216,6 +453,9 @@ test("accepts only well-formed panel input", () => {
   assert.equal(parseUiMessage({ type: "dialRotate", index: 1, ticks: 0.5 }), undefined);
   assert.equal(parseUiMessage({ type: "key", index: 8, down: true }), undefined);
   assert.deepEqual(parseUiMessage({ type: "profile", id: "x/y" }), { type: "profile", id: "x/y" });
+  assert.deepEqual(parseUiMessage({ type: "page", index: 9 }), { type: "page", index: 9 });
+  assert.equal(parseUiMessage({ type: "page", index: -1 }), undefined);
+  assert.equal(parseUiMessage({ type: "page", index: 1.5 }), undefined);
 });
 
 test("lets in only the app's panels and Tailscale addresses", () => {

@@ -1,6 +1,7 @@
-// Pocket Deck's host, on the station (the Mac with the Stream Deck): runs the plugins for this Mac's panel
-// and for paired Macs' panels. Launched by the app, which talks to it over stdio (one JSON object per line):
-// `hardware`, `openURL`, `pair` and `forgetPaired` in; `ready`, `pairing` and `paired` out. Logs go to stderr.
+// Pocket Deck's host, on the station (the Mac with the Stream Deck): shows the chosen Stream Deck+ profiles and
+// runs their plugins for this Mac's panel and for paired Macs' panels. Launched by the app, which talks to it over
+// stdio (one JSON object per line): `hardware`, `openURL`, `pair`, `forgetPaired` and `profiles` in; `ready`,
+// `profiles`, `pairing`, `paired` and `system` out. Logs go to stderr.
 // `--active` hosts at once, without waiting for the app's hardware state (for development).
 
 import { AttentionBoard, boardItems, readSources } from "deck-attention";
@@ -11,9 +12,11 @@ import { fileURLToPath } from "node:url";
 import { Deck } from "./deck.ts";
 import { isObject, objectField, parseJson, stringField } from "./guards.ts";
 import { Pairing } from "./pairing.ts";
-import { discoverPlugins, PLUGINS_DIR } from "./plugins.ts";
+import { macExecutor } from "./builtins.ts";
+import { BUILTINS_DIR, discoverPlugins, PLUGINS_DIR } from "./plugins.ts";
+import { offeredProfiles, profileChoices, PROFILES_DIR, readStreamDeckProfiles, shownProfiles } from "./profiles.ts";
 import { DEFAULT_PORT, PanelServer, tailscaleAddresses } from "./server.ts";
-import { choosePlugins, chosenPlugins, Store } from "./store.ts";
+import { chooseProfiles, chosenProfiles, Store } from "./store.ts";
 
 /** After the deck is unplugged, Stream Deck's own plugin copies step off the bus; ours take over after this. */
 const HANDOVER_MS = 2000;
@@ -25,12 +28,19 @@ const log = (line: string) => process.stderr.write(`${new Date().toISOString()} 
 const say = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 const store = new Store();
-/** Every installed plugin it can run; it hosts the ones chosen in the menu, or all of them before any choice. */
-const available = discoverPlugins(process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR);
-const chosen = chosenPlugins();
-const plugins = available.filter((plugin) => chosen === null || chosen.includes(plugin.uuid));
-log(`Hosting ${plugins.map((plugin) => plugin.name).join(", ") || "no plugins"} (can run: ${available.map((plugin) => plugin.name).join(", ") || "none"})`);
-const deck = new Deck(plugins, store, { nodePath: process.execPath, log });
+const plugins = discoverPlugins(process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR);
+/** The profiles offered: the user's own, and those plugins ship that the user has no copy of. */
+const offered = offeredProfiles(
+  readStreamDeckProfiles(process.env.POCKET_DECK_PROFILES_DIR ?? PROFILES_DIR),
+  plugins.flatMap((plugin) => plugin.profiles)
+);
+const shown = shownProfiles(offered, chosenProfiles());
+const deck = new Deck({ profiles: shown, plugins, builtins: discoverPlugins(process.env.POCKET_DECK_BUILTINS_DIR ?? BUILTINS_DIR) }, store, {
+  nodePath: process.execPath,
+  log,
+  executor: macExecutor((command) => say({ type: "system", command }), log)
+});
+log(`Showing ${shown.map((profile) => profile.name).join(", ") || "no profiles"}; running ${deck.hosted.map((plugin) => plugin.name).join(", ") || "no plugins"}`);
 await deck.listen();
 const pairing = new Pairing(store);
 const server = new PanelServer({
@@ -45,7 +55,7 @@ const server = new PanelServer({
 });
 await server.start();
 say({ type: "ready", socket: `ws://127.0.0.1:${server.port}/ui`, port: server.port });
-say({ type: "plugins", plugins: available.map((plugin) => ({ uuid: plugin.uuid, name: plugin.name, hosted: plugins.includes(plugin) })) });
+say({ type: "profiles", profiles: profileChoices(offered, shown) });
 
 // ---- When the plugins run
 
@@ -107,7 +117,7 @@ board.subscribe(() => {
   const items = boardItems(sources);
   const owners = new Set<string>();
   for (const item of items) {
-    for (const plugin of plugins) {
+    for (const plugin of deck.hosted) {
       const handles = sources.find((source) => source.source === plugin.uuid)?.handles ?? {};
       if (item.source === plugin.uuid || item.source in handles) owners.add(plugin.uuid);
     }
@@ -166,12 +176,12 @@ createInterface({ input: process.stdin })
         server.revokeRemote();
         log("Forgot every paired Mac");
         return;
-      case "plugins": {
-        // A new choice: saved, then the host stops and the app starts it again with those plugins.
-        const uuids = Array.isArray(message.uuids) ? message.uuids.filter((uuid): uuid is string => typeof uuid === "string") : undefined;
-        if (!uuids) return;
-        choosePlugins(uuids);
-        void shutdown(`hosting ${uuids.length} plugin${uuids.length === 1 ? "" : "s"} from now on`);
+      case "profiles": {
+        // A new choice: saved, then the host stops and the app starts it again with those profiles.
+        const ids = Array.isArray(message.ids) ? message.ids.filter((id): id is string => typeof id === "string") : undefined;
+        if (!ids) return;
+        chooseProfiles(ids);
+        void shutdown(`showing ${ids.length} profile${ids.length === 1 ? "" : "s"} from now on`);
         return;
       }
     }

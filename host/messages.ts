@@ -33,9 +33,28 @@ export type Glance = {
 /** A dial's part of the skins' status line. */
 export type DialGlance = { line: string };
 
-/** `glance` null: the plugin describes its keys, and this one shows nothing. Absent: it doesn't describe them. */
-export type KeyView = { image?: string; glance?: Glance | null };
-export type DialView = { canvas?: string; trigger: Trigger; present: boolean; glance?: DialGlance };
+/** A key's title as Stream Deck draws it over the image; size and outline in Stream Deck units, where a key is 72 × 72. */
+export type KeyTitle = {
+  text: string;
+  align: "top" | "middle" | "bottom";
+  size: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  outline: number;
+  family?: string;
+};
+
+/**
+ * `glance` null: the plugin describes its keys, and this one shows nothing; absent: it doesn't describe them.
+ * `name`: the action's name in the profile ("Play/Pause"), for views that name keys without a glance or title.
+ */
+export type KeyView = { image?: string; glance?: Glance | null; title?: KeyTitle; name?: string };
+
+/** What a dial shows in its quarter of the strip when its plugin sends items (setFeedback) rather than a canvas. */
+export type DialFeedback = { layout: string; title?: string; value?: string; /** 0-100. */ indicator?: number; icon?: string };
+export type DialView = { canvas?: string; trigger: Trigger; present: boolean; glance?: DialGlance; feedback?: DialFeedback };
 
 export type ProfileView = {
   id: string;
@@ -54,6 +73,8 @@ export type Snapshot = {
   dials: DialView[];
   /** Items waiting on the station's deck-attention bus, for the menu bar. */
   attention: { count: number; urgent: boolean };
+  /** The current profile's page on show (0-based) and how many it has. */
+  page: { index: number; count: number };
 };
 
 export type HostMessage =
@@ -67,7 +88,8 @@ export type UiMessage =
   | { type: "dialRotate"; index: number; ticks: number }
   | { type: "dialPress"; index: number; down: boolean }
   | { type: "touch"; index: number; hold: boolean; x: number; y: number }
-  | { type: "profile"; id: string };
+  | { type: "profile"; id: string }
+  | { type: "page"; index: number };
 
 export const KEY_COUNT = 8;
 export const DIAL_COUNT = 4;

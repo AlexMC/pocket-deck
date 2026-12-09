@@ -1,17 +1,25 @@
 import AppKit
 import ServiceManagement
 
-/// A plugin the station's host can run, and whether it hosts it.
-struct HostablePlugin: Equatable {
-    let uuid: String
+/// A Stream Deck+ profile the station's host can show, and whether it shows it.
+struct ChoosableProfile: Equatable {
+    let id: String
     let name: String
-    var hosted: Bool
+    /// "Stream Deck" for the user's own profiles, else the name of the plugin that ships it.
+    let source: String
+    var shown: Bool
+
+    static let streamDeckSource = "Stream Deck"
+
+    var isFromPlugin: Bool { source != Self.streamDeckSource }
 
     init?(_ object: [String: Any]) {
-        guard let uuid = object["uuid"] as? String, let name = object["name"] as? String else { return nil }
-        self.uuid = uuid
+        guard let id = object["id"] as? String, let name = object["name"] as? String,
+              let source = object["source"] as? String else { return nil }
+        self.id = id
         self.name = name
-        hosted = object["hosted"] as? Bool ?? false
+        self.source = source
+        shown = object["shown"] as? Bool ?? false
     }
 }
 
@@ -25,12 +33,12 @@ protocol StatusMenuDelegate: AnyObject {
     var skin: Skin { get }
     /// Why the station's host can't run (shown in the menu), if it can't.
     var hostProblem: String? { get }
-    /// The installed plugins the station's host can run, as it last reported them.
-    var plugins: [HostablePlugin] { get }
+    /// The profiles the station's host can show, as it last reported them.
+    var profiles: [ChoosableProfile] { get }
     func togglePanel()
     func setUseAnyway(_ value: Bool)
     func setSkin(_ skin: Skin)
-    func setPlugin(_ uuid: String, hosted: Bool)
+    func setProfile(_ id: String, shown: Bool)
     func retryHost()
     func pairMac()
     func forgetPairedMacs()
@@ -48,7 +56,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let stationItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let toggleItem = NSMenuItem(title: "Show Pocket Deck", action: #selector(toggle), keyEquivalent: " ")
     private let skinItem = NSMenuItem(title: "Skin", action: nil, keyEquivalent: "")
-    private let pluginsItem = NSMenuItem(title: "Plugins", action: nil, keyEquivalent: "")
+    private let profilesItem = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
     private let useAnywayItem = NSMenuItem(title: "Use while Stream Deck+ is connected", action: #selector(toggleUseAnyway), keyEquivalent: "")
     private let pairItem = NSMenuItem(title: "Pair a Mac…", action: #selector(pairMac), keyEquivalent: "")
     private let forgetItem = NSMenuItem(title: "Forget Paired Macs…", action: #selector(forgetPairedMacs), keyEquivalent: "")
@@ -115,8 +123,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(skinItem)
         }
         if role == .station {
-            pluginsItem.submenu = pluginsMenu()
-            menu.addItem(pluginsItem)
+            profilesItem.submenu = profilesMenu()
+            menu.addItem(profilesItem)
             useAnywayItem.state = delegate?.useAnyway == true ? .on : .off
             menu.addItem(useAnywayItem)
             menu.addItem(.separator())
@@ -137,33 +145,44 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
-    /// The installed plugins Pocket Deck can run, ticked when it hosts them; ticking one restarts the host with it.
-    private func pluginsMenu() -> NSMenu {
-        let submenu = NSMenu(title: "Plugins")
+    /// The Stream Deck+ profiles Pocket Deck can show, ticked when shown; ticking one restarts the host with it.
+    private func profilesMenu() -> NSMenu {
+        let submenu = NSMenu(title: "Profiles")
         submenu.autoenablesItems = false
-        let plugins = delegate?.plugins ?? []
-        for plugin in plugins {
-            let item = NSMenuItem(title: plugin.name, action: #selector(togglePlugin(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = plugin.uuid
-            item.state = plugin.hosted ? .on : .off
-            submenu.addItem(item)
-        }
-        if plugins.isEmpty {
-            let none = NSMenuItem(title: "No installed plugin can run here", action: nil, keyEquivalent: "")
+        let profiles = delegate?.profiles ?? []
+        let own = profiles.filter { !$0.isFromPlugin }
+        let shipped = profiles.filter(\.isFromPlugin)
+        own.forEach { submenu.addItem(profileItem($0, title: $0.name)) }
+        if own.isEmpty {
+            let none = NSMenuItem(title: "No Stream Deck+ profiles", action: nil, keyEquivalent: "")
             none.isEnabled = false
             submenu.addItem(none)
         }
+        if !shipped.isEmpty {
+            submenu.addItem(.separator())
+            let header = NSMenuItem(title: "From plugins", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            submenu.addItem(header)
+            shipped.forEach { submenu.addItem(profileItem($0, title: "\($0.name) (\($0.source))")) }
+        }
         submenu.addItem(.separator())
-        let note = NSMenuItem(title: "Plugins that run on Node and come with a Stream Deck+ profile", action: nil, keyEquivalent: "")
+        let note = NSMenuItem(title: "Profiles from the Stream Deck app (Stream Deck+)", action: nil, keyEquivalent: "")
         note.isEnabled = false
         submenu.addItem(note)
         return submenu
     }
 
-    @objc private func togglePlugin(_ item: NSMenuItem) {
-        guard let uuid = item.representedObject as? String else { return }
-        delegate?.setPlugin(uuid, hosted: item.state != .on)
+    private func profileItem(_ profile: ChoosableProfile, title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(toggleProfile(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = profile.id
+        item.state = profile.shown ? .on : .off
+        return item
+    }
+
+    @objc private func toggleProfile(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        delegate?.setProfile(id, shown: item.state != .on)
     }
 
     @objc private func retryHost() {
