@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
     private let setup = SetupWindowController()
     private let pairing = PairingWindowController()
     private let systemCommands = SystemCommands()
+    private let webPlugins = WebPlugins()
     private lazy var hotKey = HotKey { [weak self] in self?.panel.toggle() }
     private var signalSources: [any DispatchSourceSignal] = []
     private var lastSentHardware: (connected: Bool, useAnyway: Bool)?
@@ -57,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
         }
         host.onLaunch = { [weak self] in self?.sendHardware(force: true) }
         host.onMessage = { [weak self] message in self?.handle(message) }
+        // Pages connect to the host's port; a host that exited (and every relaunch follows an exit) took it with it.
+        host.onExit = { [weak self] in self?.webPlugins.stopAll() }
+        webPlugins.onFailure = { [weak self] uuid, error in
+            self?.host.send(["type": "webPluginFailed", "uuid": uuid, "error": error])
+        }
 
         if let role = Settings.role {
             run(role)
@@ -171,6 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
             profiles = (message["profiles"] as? [[String: Any]] ?? []).compactMap(ChoosableProfile.init)
         case "system":
             systemCommands.perform(message)
+        case "webPlugin":
+            webPlugins.handle(message)
         default:
             break
         }

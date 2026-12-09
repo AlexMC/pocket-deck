@@ -7,6 +7,8 @@ final class HostProcess {
     var onMessage: (([String: Any]) -> Void)?
     /// Called after every (re)launch, before queued messages are flushed.
     var onLaunch: (() -> Void)?
+    /// Called after the host exits for any reason (stopped, crashed, killed), before any relaunch.
+    var onExit: (() -> Void)?
 
     /// Why the host can't start (no Node, no host.mjs), for the menu; nil once it runs.
     private(set) var problem: String?
@@ -163,6 +165,7 @@ final class HostProcess {
         process = nil
         stdin = nil
         Log.write("host exited (\(signaled ? "signal" : "status") \(status))")
+        onExit?()
         let waiters = exitWaiters
         exitWaiters.removeAll()
         waiters.forEach { $0() }

@@ -155,6 +155,15 @@ body {
 .feedback[data-layout="$B2"] .fb-fill { background: linear-gradient(90deg, #f38ba8, #f9e2af, #a6e3a1); background-size: calc(var(--s) * 108) 100%; }
 .feedback[data-layout="$C1"] .fb-icon { width: calc(var(--s) * 24); height: calc(var(--s) * 24); }
 .feedback[data-layout="$C1"] .fb-bar { left: calc(var(--s) * 48); top: calc(var(--s) * 48); width: calc(var(--s) * 136); }
+/* A plugin's own layout: app.ts places each item from its rect; these are the defaults Stream Deck draws them with. */
+.fb-items { inset: 0; }
+.fb-items > * { position: absolute; overflow: hidden; }
+/* .feedback before img: it must outweigh `.zone img`, as for .fb-icon. */
+.feedback .fb-items img { object-fit: contain; }
+.item-text { white-space: nowrap; text-overflow: ellipsis; }
+.item-text[data-overflow="clip"], .item-text[data-overflow="fade"] { text-overflow: clip; }
+.item-bar, .item-gbar { border-radius: calc(var(--s) * 4); background: rgba(255, 255, 255, .2); }
+.item-bar > div, .item-gbar > div { height: 100%; border-radius: inherit; background: #fff; }
 .zone::after { content: ""; position: absolute; inset: 0; transition: background .15s; }
 .zone:hover::after { background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
 .zone.down::after { background: rgba(255, 255, 255, .14); }

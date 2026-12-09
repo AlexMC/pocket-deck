@@ -16,6 +16,18 @@ npm install --silent
 npm run --silent build
 sh scripts/build-app.sh
 
+# Sign with a certificate, so macOS keeps the Accessibility permission from one install to the next: it knows an
+# ad-hoc signed app only by the hash of that very build, and a permission granted to one build doesn't carry to the
+# next. POCKET_DECK_LOCAL_IDENTITY picks the identity; otherwise the first "Apple Development" one there is.
+identity=${POCKET_DECK_LOCAL_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*$/\1/p' | head -n 1)}
+if [ -n "$identity" ]; then
+  # Inside out: the executable, then the bundle (which seals the resources).
+  codesign --force -s "$identity" "build/Pocket Deck.app/Contents/MacOS/PocketDeck"
+  codesign --force -s "$identity" "build/Pocket Deck.app"
+else
+  echo "install: no Apple Development identity, so the app stays signed ad hoc and macOS asks for Accessibility again after each install" >&2
+fi
+
 target="$HOME/Applications/Pocket Deck.app"
 # Quit a running copy first (it stops its plugins), so the new one starts clean.
 if pgrep -xq PocketDeck; then

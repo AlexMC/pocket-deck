@@ -9,6 +9,18 @@ export type Skin = "deck" | "island" | "dock" | "rail" | "pills" | "halo" | "min
 export const SKINS: readonly Skin[] = ["deck", "island", "dock", "rail", "pills", "halo", "mini"];
 export const SKIN_NAMES: Record<Skin, string> = { deck: "Deck", island: "Island", dock: "Dock", rail: "Rail", pills: "Pills", halo: "Halo", mini: "Mini" };
 
+/** Dragging a dial sideways turns it one tick per DRAG_TICK_PX, once past DRAG_START_PX (less is a click). */
+export const DRAG_TICK_PX = 16;
+export const DRAG_START_PX = 6;
+/** A held ‹ or › turns its dial once, then again every REPEAT_MS after REPEAT_DELAY_MS, like turning steadily. */
+export const REPEAT_DELAY_MS = 420;
+export const REPEAT_MS = 90;
+
+/** A dial described without a turn doesn't turn; one described not at all might. */
+export function canRotate(dial: DialView): boolean {
+  return dial.present && (dial.trigger.rotate !== undefined || dial.trigger.push === undefined);
+}
+
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Anchor = "notch" | "bottom" | "right" | "topRight" | "free";
 export type SkinLayout = { skin: Exclude<Skin, "deck">; anchor: Anchor; width: number; height: number; glass: (Rect & { radius: number }) | null; hit: Rect[] };
@@ -19,9 +31,10 @@ export type SkinHost = {
   keyUp(index: number): void;
   wheel(index: number, event: WheelEvent): void;
   dialDown(index: number): void;
+  /** Turns a dial by whole ticks (a dial chip's ‹ ›, or dragging it sideways). */
+  turn(index: number, ticks: number): void;
   dialUp(index: number): void;
   hoverDial(index: number | null): void;
-  cycleProfile(): void;
   layout(layout: SkinLayout): void;
   dragRegions(rects: Rect[]): void;
   menu(): void;
@@ -161,6 +174,8 @@ type Built = {
   refresh(): void;
   /** Clickable areas beyond the shell (the Dock's magnified keys). */
   extraHit?(): Rect[];
+  /** What the glass sits behind, when not the shell itself (the Dock's stretching bar). */
+  glass?: HTMLElement;
   /** Areas that drag the window. */
   drag?(): Element[];
 };
@@ -174,9 +189,10 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   let lastDrag = "";
   /** Each key's glance as last drawn: pictures change far more often than what keys mean. */
   const glances: string[] = [];
-  /** The status line and dial names as last drawn: dial canvases change many times a second, these rarely. */
-  let dialsDrawn = "";
-  const dialsNow = () => JSON.stringify([statusText(), (snapshot?.dials ?? []).map((dial) => [dial.present, dial.trigger])]);
+  /** The dials' names and the status line as last drawn: dial canvases change many times a second, these rarely. */
+  let namesDrawn = "";
+  let statusDrawn = "";
+  const dialNames = () => JSON.stringify((snapshot?.dials ?? []).map((dial) => [dial.present, dial.trigger]));
 
   const shown = (index: number) => shownOf(snapshot?.keys[index], index);
   const all = () => Array.from({ length: 8 }, (_, index) => ({ index, shown: shown(index) }));
@@ -187,23 +203,37 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   const statusText = () =>
     note?.text ??
     (snapshot?.dials ?? [])
-      // A dial its plugin doesn't describe speaks with its own feedback, "title value", as on the strip.
-      .map((dial) => (dial.present ? dial.glance?.line ?? [dial.feedback?.title, dial.feedback?.value].filter(Boolean).join(" ") : undefined))
+      .map((dial) => (dial.present ? dialLine(dial) : undefined))
       .filter((line): line is string => Boolean(line))
       .join(" · ");
 
-  /** The deck's name; click for the next deck. A dot when another deck has something waiting. */
+  /**
+   * A dial's part of the status line: its glance, else what it shows on the strip. That's "title value" for
+   * Stream Deck's layouts; for a plugin's own layout, its text items in order, leaving out the title (often a
+   * label or a date: World Clock's line is "11:24 AM Los Angeles"), or just the title when it's all there is.
+   */
+  function dialLine(dial: DialView): string {
+    if (dial.glance?.line) return dial.glance.line;
+    const title = dial.feedback?.title;
+    const own = dial.feedback?.items;
+    if (!own) return [title, dial.feedback?.value].filter(Boolean).join(" ");
+    const texts = own.filter((item) => item.type === "text" && item.key !== "title" && !item.hidden && item.value !== undefined && item.value !== "");
+    return texts.map((item) => String(item.value)).join(" ") || (title ?? "");
+  }
+
+  /** The deck's name; click to pick a deck (and a skin) from the menu. A dot when another deck has something waiting. */
   function deckName(className = "deckname"): HTMLElement {
     const button = el("button", className, profile()?.title ?? "POCKET DECK");
     if (otherAttention()) button.append(el("span", "elsewhere"));
-    button.title = "Next deck";
-    button.addEventListener("click", () => host.cycleProfile());
+    button.title = "Choose a deck";
+    button.addEventListener("click", () => host.menu());
     return button;
   }
 
   /** The status line; while resting, it offers "Use anyway". */
   function statusLine(className: string): HTMLElement {
     const line = el("div", className, statusText());
+    line.dataset.statusLine = "";
     if (note?.action) {
       line.classList.add("action");
       line.title = "Use Pocket Deck anyway";
@@ -212,15 +242,24 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     return line;
   }
 
-  /** The dials, named by what turning (else pressing) them does: scroll to turn, click to press. */
+  /** The dials, named by what turning (else pressing) them does: ‹ › at the ends turn them (hold to keep turning) and
+   * the middle presses them; scrolling or dragging sideways turns them too. */
   function dialChips(className: string): HTMLElement {
     const row = el("div", className);
     (snapshot?.dials ?? []).forEach((dial: DialView, index) => {
       if (!dial.present) return;
       const name = dial.trigger.rotate ?? dial.trigger.push ?? `Dial ${index + 1}`;
-      const chip = el("button", "chip", name);
+      const chip = el("button", "chip");
       chip.dataset.dial = String(index);
-      chip.title = [dial.trigger.rotate && `Scroll: ${dial.trigger.rotate}`, dial.trigger.push && `Click: ${dial.trigger.push}`].filter(Boolean).join(" · ");
+      chip.title = [dial.trigger.rotate && `‹ ›, scroll or drag sideways: ${dial.trigger.rotate}`, dial.trigger.push && `Click: ${dial.trigger.push}`].filter(Boolean).join(" · ");
+      const label = el("span", "name", name);
+      if (canRotate(dial)) {
+        const less = el("span", "step", "‹");
+        less.dataset.step = "-1";
+        const more = el("span", "step", "›");
+        more.dataset.step = "1";
+        chip.append(less, label, more);
+      } else chip.append(label);
       row.append(chip);
     });
     return row;
@@ -267,61 +306,85 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     };
   }
 
-  // ---- B. Dock: a fixed-height bar; keys magnify upwards out of it, their neighbours a little less.
-  const DOCK_TILE = 42;
+  // ---- B. Dock: keys magnify upwards out of a fixed-height bar, like the macOS Dock. Each key's size follows the
+  // pointer's distance from where the key rests (not from where it has moved to, which would chase itself); the
+  // keys spread apart by the room the growing ones take, around the pointer, so the spot under it stays put; and
+  // the glass bar stretches to the new ends.
+  const DOCK = { tile: 42, gain: 1.25, reach: 110 };
+  /** Arriving at the bar, the magnification grows from nothing over this long; leaving, the keys settle over the next. */
+  const DOCK_EASE_IN_MS = 180;
+  const DOCK_SETTLE_MS = 220;
+  /** The pointer over the Dock, kept across rebuilds: plugins redraw keys while you point, and a rebuilt Dock must
+   * stay magnified where it was instead of growing again from nothing. */
+  const dockHover: { inside: boolean; pointer: number; gain: number; arrived: number; left: number; frame: number; redraw: ((pointer: number) => void) | null } =
+    { inside: false, pointer: 0, gain: 0, arrived: 0, left: -Infinity, frame: 0, redraw: null };
+  /** Arriving, the magnification grows frame by frame at the latest pointer, rather than by transitions that each
+   * move would restart (at the bar's edge the first key is already well within reach, and would snap). */
+  const growDock = () => {
+    const t = Math.min(1, (performance.now() - dockHover.arrived) / DOCK_EASE_IN_MS);
+    dockHover.gain = DOCK.gain * t * t * (3 - 2 * t);
+    dockHover.redraw?.(dockHover.pointer);
+    dockHover.frame = t < 1 ? requestAnimationFrame(growDock) : 0;
+  };
+  const leaveDock = () => {
+    cancelAnimationFrame(dockHover.frame);
+    Object.assign(dockHover, { inside: false, gain: 0, frame: 0, left: performance.now() });
+  };
   function dock(): Built {
-    const shell = el("div", "shell glass");
-    const indexes = all().filter(({ shown }) => !shown.blank).map(({ index }) => index);
-    const slots = indexes.map((index) => {
-      const slot = el("div", "slot");
-      slot.append(tileFor(index));
-      return { slot, index };
-    });
-    const bubble = el("div", "bubble");
+    const shell = el("div", "shell");
+    const bar = el("div", "bar glass");
+    const row = el("div", "row");
+    const slots = all()
+      .filter(({ shown }) => !shown.blank)
+      .map(({ index }) => {
+        const slot = el("div", "slot");
+        const tile = tileFor(index);
+        slot.append(tile);
+        return { slot, tile, index };
+      });
+    const sep = el("span", "sep");
     const status = el("div", "status");
-    shell.append(...slots.map(({ slot }) => slot), el("span", "sep"), status, bubble);
-    const tileOf = (slot: HTMLElement) => slot.firstElementChild instanceof HTMLElement ? slot.firstElementChild : slot;
-    const rest = () => {
-      for (const { slot } of slots) {
-        slot.style.width = "";
-        tileOf(slot).style.transform = "";
+    const bubble = el("div", "bubble");
+    row.append(...slots.map(({ slot }) => slot), sep, status);
+    shell.append(bar, row, bubble);
+
+    const gain = () => dockHover.gain;
+    /** The magnification's extra size at `x` (row coordinates) for a pointer at `pointer`: a tent `reach` wide. */
+    const extra = (x: number, pointer: number) => gain() * Math.max(0, 1 - Math.abs(x - pointer) / DOCK.reach);
+    /** The extra width the keys gain from the far left up to `x`: the tent's area, in closed form. */
+    const area = (x: number, pointer: number) => {
+      const reach = DOCK.reach;
+      const t = x - (pointer - reach);
+      if (t <= 0) return 0;
+      if (t <= reach) return (gain() * t * t) / (2 * reach);
+      if (t < 2 * reach) {
+        const u = t - reach;
+        return gain() * (reach / 2 + u - (u * u) / (2 * reach));
       }
+      return gain() * reach;
     };
-    // The bubble names the key under the pointer. The bar widens from its centre as keys magnify, so the bubble
-    // is placed again every frame until the magnification settles: over its key, never past the window's edges.
     let named: number | null = null;
-    let settling = 0;
-    let settleUntil = 0;
-    const placeBubble = () => {
-      const slot = slots.find((candidate) => candidate.index === named);
-      if (!slot) return;
-      const box = slot.slot.getBoundingClientRect();
-      const room = root.getBoundingClientRect();
-      const half = bubble.offsetWidth / 2;
-      const left = Math.min(Math.max(box.left + box.width / 2, room.left + half + 6), room.right - half - 6);
-      bubble.style.left = `${left - shell.getBoundingClientRect().left}px`;
-    };
-    const settle = () => {
-      settleUntil = performance.now() + 250;
-      if (settling) return;
-      const tick = () => {
-        placeBubble();
-        settling = performance.now() < settleUntil ? requestAnimationFrame(tick) : 0;
-      };
-      settling = requestAnimationFrame(tick);
-    };
-    shell.addEventListener("pointermove", (event) => {
-      let nearest: { distance: number; index: number } | null = null;
-      for (const { slot, index } of slots) {
-        const box = slot.getBoundingClientRect();
-        const distance = Math.abs(event.clientX - (box.left + box.width / 2));
-        const scale = 1 + 1.25 * Math.max(0, 1 - distance / 120);
-        slot.style.width = `${DOCK_TILE * scale}px`;
-        tileOf(slot).style.transform = `scale(${scale})`;
-        if (!nearest || distance < nearest.distance) nearest = { distance, index };
+    const magnify = (pointer: number) => {
+      const first = slots[0]?.slot.offsetLeft ?? 0;
+      const last = slots.length ? slots[slots.length - 1].slot.offsetLeft + DOCK.tile : first;
+      // Where a point resting at x goes: pushed right by what the keys before it gained.
+      const moved = (x: number) => (x <= first ? x : x + area(Math.min(x, last), pointer) - area(first, pointer));
+      const shift = pointer - moved(pointer);
+      for (const { slot, tile } of slots) {
+        const centre = slot.offsetLeft + DOCK.tile / 2;
+        tile.style.transform = `translateX(${moved(centre) + shift - centre}px) scale(${1 + extra(centre, pointer)})`;
       }
-      const overStatus = event.target instanceof Element && event.target.closest(".status");
-      if (!nearest || overStatus) {
+      const end = moved(last) + shift - last;
+      sep.style.transform = status.style.transform = `translateX(${end}px)`;
+      bar.style.left = `${Math.min(0, shift)}px`;
+      bar.style.right = `${-Math.max(0, end)}px`;
+      // The bubble names the key nearest the pointer, over where that key now is, inside the window.
+      const nearest = slots.reduce<{ index: number; centre: number; distance: number } | null>((best, { slot, index }) => {
+        const centre = slot.offsetLeft + DOCK.tile / 2;
+        const distance = Math.abs(centre - pointer);
+        return !best || distance < best.distance ? { index, centre: moved(centre) + shift, distance } : best;
+      }, null);
+      if (!nearest || pointer > last + 6) {
         named = null;
         bubble.classList.remove("on");
         return;
@@ -332,28 +395,59 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
         toned(bubble, key);
         bubble.replaceChildren(el("b", "", key.title), [key.state, key.detail].filter(Boolean).map((part) => ` · ${part}`).join(""));
       }
-      placeBubble();
-      settle();
+      const rowBox = row.getBoundingClientRect();
+      const room = root.getBoundingClientRect();
+      const half = bubble.offsetWidth / 2;
+      const centre = Math.min(Math.max(rowBox.left + nearest.centre, room.left + half + 6), room.right - half - 6);
+      bubble.style.left = `${centre - shell.getBoundingClientRect().left}px`;
       bubble.classList.add("on");
+    };
+    dockHover.redraw = magnify;
+    // Then the keys follow the pointer directly; leaving, a transition settles them, and coming back mid-way grows
+    // from about where they are.
+    shell.addEventListener("pointerenter", (event) => {
+      dockHover.pointer = event.clientX - row.getBoundingClientRect().left;
+      if (dockHover.inside) {
+        // Rebuilt under the pointer: carry on as before.
+        magnify(dockHover.pointer);
+        return;
+      }
+      const now = performance.now();
+      dockHover.inside = true;
+      shell.classList.remove("settling");
+      dockHover.arrived = now - Math.max(0, 1 - (now - dockHover.left) / DOCK_SETTLE_MS) * DOCK_EASE_IN_MS;
+      cancelAnimationFrame(dockHover.frame);
+      growDock();
+    });
+    shell.addEventListener("pointermove", (event) => {
+      dockHover.pointer = event.clientX - row.getBoundingClientRect().left;
+      magnify(dockHover.pointer);
     });
     shell.addEventListener("pointerleave", () => {
-      rest();
+      leaveDock();
+      shell.classList.add("settling");
+      for (const { tile } of slots) tile.style.transform = "";
+      sep.style.transform = status.style.transform = "";
+      bar.style.left = bar.style.right = "";
       named = null;
       bubble.classList.remove("on");
     });
+    // Built while the pointer is on the Dock: magnified where it is, once in the page and before it's painted.
+    if (dockHover.inside) queueMicrotask(() => shell.isConnected && magnify(dockHover.pointer));
     return {
       shell,
       anchor: "bottom",
       radius: () => 18,
+      glass: bar,
       envelope: { width: 0, height: 0 },
       key(index) {
         const slot = slots.find((candidate) => candidate.index === index);
-        if (slot) fillTile(tileOf(slot.slot), shown(index));
+        if (slot) fillTile(slot.tile, shown(index));
       },
       refresh() {
         status.replaceChildren(deckName(), statusLine("line"), dialChips("chips"));
       },
-      extraHit: () => slots.map(({ slot }) => rectOf(tileOf(slot)))
+      extraHit: () => [rectOf(bar), ...slots.map(({ tile }) => rectOf(tile))]
     };
   }
 
@@ -558,7 +652,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     root.replaceChildren(built.shell);
     for (let index = 0; index < 8; index += 1) built.key(index);
     built.refresh();
-    dialsDrawn = dialsNow();
+    namesDrawn = dialNames();
+    statusDrawn = statusText();
     measureEnvelope(built);
     root.style.width = `${built.envelope.width}px`;
     root.style.height = `${built.envelope.height}px`;
@@ -569,8 +664,9 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   /** Tells the app the window, glass and clickable areas; only when they changed. */
   function report(): void {
     if (!built || !skin) return;
-    const box = built.shell.getBoundingClientRect();
-    const glass = built.radius ? { ...rectOf(built.shell), radius: built.radius(box) } : null;
+    const glassNode = built.glass ?? built.shell;
+    const box = glassNode.getBoundingClientRect();
+    const glass = built.radius ? { ...rectOf(glassNode), radius: built.radius(box) } : null;
     const layout: SkinLayout = { skin, anchor: built.anchor, width: built.envelope.width, height: built.envelope.height, glass, hit: [rectOf(built.shell), ...(built.extraHit?.() ?? [])] };
     const text = JSON.stringify(layout);
     if (text !== lastLayout) host.layout(layout);
@@ -598,41 +694,85 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   root.addEventListener("pointerleave", follow);
   root.addEventListener("transitionrun", follow);
 
-  // ---- Input: keys press and hold like the deck's; dial chips turn on scroll and press on click.
+  // ---- Input: keys press and hold like the deck's. A dial chip's ‹ › turn it a tick, repeating while held; the rest
+  // of the chip turns on scroll or a sideways drag and presses on a click; a press that doesn't move within
+  // PRESS_DELAY_MS is held, as a dial is.
+  const PRESS_DELAY_MS = 180;
   const held = new Map<number, Element>();
+  let turning: { chip: HTMLElement; index: number; start: number; anchor: number; moved: boolean; pressed: boolean; timer: number } | null = null;
+  let stepping: { step: HTMLElement; timer: number } | null = null;
   root.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !(event.target instanceof Element)) return;
-    const dial = event.target.closest<HTMLElement>("[data-dial]");
-    if (dial) {
-      dial.setPointerCapture(event.pointerId);
-      dial.classList.add("down");
-      host.dialDown(Number(dial.dataset.dial));
+    const chip = event.target.closest<HTMLElement>("[data-dial]");
+    if (chip) {
+      const index = Number(chip.dataset.dial);
+      const step = event.target.closest<HTMLElement>("[data-step]");
+      if (step) {
+        const ticks = Number(step.dataset.step);
+        const repeat = { step, timer: 0 };
+        const again = () => {
+          host.turn(index, ticks);
+          repeat.timer = window.setTimeout(again, REPEAT_MS);
+        };
+        step.classList.add("down");
+        host.turn(index, ticks);
+        repeat.timer = window.setTimeout(again, REPEAT_DELAY_MS);
+        stepping = repeat;
+        return;
+      }
+      const gesture = { chip, index, start: event.clientX, anchor: event.clientX, moved: false, pressed: false, timer: 0 };
+      gesture.timer = window.setTimeout(() => {
+        if (gesture.moved) return;
+        gesture.pressed = true;
+        chip.classList.add("down");
+        host.dialDown(index);
+      }, PRESS_DELAY_MS);
+      turning = gesture;
       return;
     }
     const key = event.target.closest("[data-key]");
     if (!key || key.classList.contains("blank")) return;
     const index = Number(key.getAttribute("data-key"));
-    key.setPointerCapture(event.pointerId);
     key.classList.add("down");
     held.set(index, key);
     host.keyDown(index);
   });
+  // Moves and releases are followed on the window, without capturing the pointer: the chip or key a press began on
+  // may be redrawn (and so leave the page) before the pointer lets go, and a captured release would go with it.
+  // With one pointer, any release ends whatever it was pressing, wherever it lets go.
+  window.addEventListener("pointermove", (event) => {
+    if (!turning || turning.pressed) return;
+    if (!turning.moved && Math.abs(event.clientX - turning.start) < DRAG_START_PX) return;
+    turning.moved = true;
+    clearTimeout(turning.timer);
+    const ticks = Math.trunc((event.clientX - turning.anchor) / DRAG_TICK_PX);
+    if (!ticks) return;
+    turning.anchor += ticks * DRAG_TICK_PX;
+    host.turn(turning.index, ticks);
+  });
   const release = (event: PointerEvent) => {
-    if (!(event.target instanceof Element)) return;
-    const dial = event.target.closest<HTMLElement>("[data-dial]");
-    if (dial?.classList.contains("down")) {
-      dial.classList.remove("down");
-      host.dialUp(Number(dial.dataset.dial));
+    if (stepping) {
+      clearTimeout(stepping.timer);
+      stepping.step.classList.remove("down");
+      stepping = null;
+    }
+    if (turning) {
+      const gesture = turning;
+      turning = null;
+      clearTimeout(gesture.timer);
+      gesture.chip.classList.remove("down");
+      // A quick click presses and lets go; a held press lets go; a drag has already turned.
+      if (!gesture.moved && !gesture.pressed && event.type === "pointerup") host.dialDown(gesture.index);
+      if (gesture.pressed || (!gesture.moved && event.type === "pointerup")) host.dialUp(gesture.index);
     }
     for (const [index, key] of held) {
-      if (key !== event.target && !key.contains(event.target)) continue;
       key.classList.remove("down");
-      held.delete(index);
       host.keyUp(index);
     }
+    held.clear();
   };
-  root.addEventListener("pointerup", release);
-  root.addEventListener("pointercancel", release);
+  window.addEventListener("pointerup", release);
+  window.addEventListener("pointercancel", release);
   root.addEventListener("wheel", (event) => {
     const dial = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-dial]") : null;
     if (dial) host.wheel(Number(dial.dataset.dial), event);
@@ -654,6 +794,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       snapshot = nextSnapshot;
       note = nextNote;
       skin = target;
+      if (target !== "dock") leaveDock();
       glances.length = 0;
       for (let index = 0; index < 8; index += 1) glances.push(JSON.stringify(shown(index)));
       if (target) build();
@@ -679,9 +820,19 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     },
     /** A dial changed: only the status line and the dials' names matter here. */
     dialChanged(): void {
-      if (!built || dialsNow() === dialsDrawn) return;
-      dialsDrawn = dialsNow();
-      built.refresh();
+      if (!built) return;
+      if (dialNames() !== namesDrawn) {
+        namesDrawn = dialNames();
+        statusDrawn = statusText();
+        built.refresh();
+        report();
+        return;
+      }
+      const text = statusText();
+      if (text === statusDrawn) return;
+      statusDrawn = text;
+      // Only the words changed: rewritten in place, so a chip being pressed or dragged isn't replaced under the pointer.
+      for (const line of root.querySelectorAll("[data-status-line]")) line.textContent = text;
       report();
     },
     flash(index: number, kind: "alert" | "ok"): void {

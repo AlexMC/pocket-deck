@@ -30,6 +30,9 @@ socket.on("message", (data) => {
   }
   if (event === "willAppear" && payload.controller === "Encoder") {
     send({ event: "setFeedback", context, payload: { "full-canvas": "data:dial" } });
+    // Its own layout, as World Clock has: a value with its own font size, and a second value.
+    send({ event: "setFeedbackLayout", context, payload: { layout: "layout.json" } });
+    send({ event: "setFeedback", context, payload: { value: { value: "7:40", font: { size: 22 } }, value2: "Lisbon" } });
     send({ event: "setTriggerDescription", context, payload: { rotate: "Spin" } });
     glance({ line: "Spinning" });
   }

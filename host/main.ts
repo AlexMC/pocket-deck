@@ -38,7 +38,12 @@ const shown = shownProfiles(offered, chosenProfiles());
 const deck = new Deck({ profiles: shown, plugins, builtins: discoverPlugins(process.env.POCKET_DECK_BUILTINS_DIR ?? BUILTINS_DIR) }, store, {
   nodePath: process.execPath,
   log,
-  executor: macExecutor((command) => say({ type: "system", command }), log)
+  executor: macExecutor((command) => say({ type: "system", command }), log),
+  // HTML plugins run in the app's hidden web views; the app connects each page back to this deck.
+  web: {
+    start: (plugin) => say({ type: "webPlugin", action: "start", ...plugin }),
+    stop: (uuid) => say({ type: "webPlugin", action: "stop", uuid })
+  }
 });
 log(`Showing ${shown.map((profile) => profile.name).join(", ") || "no profiles"}; running ${deck.hosted.map((plugin) => plugin.name).join(", ") || "no plugins"}`);
 await deck.listen();
@@ -182,6 +187,11 @@ createInterface({ input: process.stdin })
         if (!ids) return;
         chooseProfiles(ids);
         void shutdown(`showing ${ids.length} profile${ids.length === 1 ? "" : "s"} from now on`);
+        return;
+      }
+      case "webPluginFailed": {
+        const uuid = stringField(message, "uuid");
+        if (uuid) log(`${uuid}'s page didn't start: ${stringField(message, "error") ?? "no reason given"}`);
         return;
       }
     }

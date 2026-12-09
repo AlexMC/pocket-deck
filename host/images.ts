@@ -30,6 +30,19 @@ export function dataUrl(bytes: Buffer, name: string): string | undefined {
   return type ? `data:${type};base64,${bytes.toString("base64")}` : undefined;
 }
 
+/**
+ * A plugin's data URL as one a browser can draw. Plugins written for Stream Deck may send an SVG raw
+ * (`data:image/svg+xml,<svg…>`), which Stream Deck reads leniently; a browser takes a `#` in it (a colour) for the
+ * end of the URL, and text after the closing tag (World Clock leaves a `;`) for no SVG at all. Anything else is
+ * left as it is.
+ */
+export function drawable(url: string): string {
+  const match = /^data:image\/svg\+xml(?:;charset=[^,;]*)?,([\s\S]*)$/i.exec(url);
+  const svg = match?.[1];
+  if (!svg || !svg.trimStart().startsWith("<")) return url;
+  return `data:image/svg+xml,${encodeURIComponent(svg.slice(0, svg.lastIndexOf(">") + 1))}`;
+}
+
 /** An image reference (a data URL, or a file path) as a data URL. */
 export function imageData(reference: string | undefined): string | undefined {
   if (!reference || reference.startsWith("data:")) return reference;

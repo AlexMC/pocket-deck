@@ -1,6 +1,6 @@
 // Stream Deck's built-in actions (website, hotkey, multimedia, pages, profiles, multi actions…). The host decides
-// what each does; opening things and reading the volume happen here through an Executor, and what needs the
-// window server (keystrokes, media keys, sleep) goes to the app as a `system` command.
+// what each does; opening things and the volume happen here through an Executor, and what needs the window server
+// (keystrokes, media keys, sleep) goes to the app as a `system` command.
 
 import { execFile } from "node:child_process";
 import { numberField, stringField, isObject, type JsonObject } from "./guards.ts";
@@ -35,12 +35,18 @@ export type MediaKey =
 /** What the app does for the host, sent on stdout as `{ type: "system", command }`. */
 export type SystemCommand = { kind: "hotkey"; keys: Key[] } | { kind: "text"; text: string; enter: boolean } | { kind: "media"; key: MediaKey } | { kind: "sleep" };
 
+/** The output volume, 0-100, and whether it's muted. */
+export type Volume = { level: number; muted: boolean };
+
 /** Everything a built-in action does outside the host, so tests can stand in for the Mac. */
 export type Executor = {
   open: (target: string) => void;
   system: (command: SystemCommand) => void;
-  /** The output volume, 0-100, or undefined when there's none to read. */
-  volume: () => Promise<number | undefined>;
+  /** The output volume, or undefined when there's none to read. */
+  volume: () => Promise<Volume | undefined>;
+  /** Changes the output volume by `by` points and unmutes it, as the volume keys do. */
+  changeVolume: (by: number) => Promise<void>;
+  toggleMute: () => Promise<void>;
 };
 
 /** What a built-in action does in the deck itself. */
@@ -51,8 +57,9 @@ export type Effect =
   /** uuid "": the next shown profile. page: 0-based. */
   | { kind: "profile"; uuid: string; page?: number }
   | { kind: "routine" }
-  /** The volume changed: read it again for the dial. */
-  | { kind: "volume" };
+  /** Changes the volume by `by` points (the dial then shows it). */
+  | { kind: "volume"; by: number }
+  | { kind: "mute" };
 
 /** Multimedia's `actionIdx`, in the order of Stream Deck's own names for them (best known). */
 const MEDIA: Record<number, MediaKey> = {
@@ -100,6 +107,8 @@ const MEDIA_ICONS: Record<number, string> = {
 const VOLUME_DIAL = 18;
 const BRIGHTNESS_DIAL = 19;
 const PLAYER_DIAL = 22;
+/** A volume key's step: macOS has sixteen. */
+const VOLUME_STEP = 100 / 16;
 /** Stream Deck's placeholder for a hotkey slot left empty. */
 const EMPTY_QT_KEY = 33554431;
 const EMPTY_NATIVE_KEY = 146;
@@ -131,7 +140,7 @@ export function keyPress(action: string, settings: JsonObject, state: number): E
     }
     case MULTIMEDIA: {
       const key = MEDIA[mediaIndex(settings, "Keypad")];
-      return key ? [{ kind: "system", command: { kind: "media", key } }] : undefined;
+      return key ? media(key) : undefined;
     }
     case "com.elgato.streamdeck.system.sleep":
       return [{ kind: "system", command: { kind: "sleep" } }];
@@ -164,7 +173,7 @@ export function dialTurn(action: string, settings: JsonObject, ticks: number): E
   const repeat = (key: MediaKey): Effect[] => Array.from({ length: Math.abs(ticks) }, () => ({ kind: "system", command: { kind: "media", key } }));
   switch (mediaIndex(settings, "Encoder")) {
     case VOLUME_DIAL:
-      return [...repeat(ticks > 0 ? "volumeUp" : "volumeDown"), { kind: "volume" }];
+      return [{ kind: "volume", by: ticks * VOLUME_STEP }];
     case BRIGHTNESS_DIAL:
       return repeat(ticks > 0 ? "brightnessUp" : "brightnessDown");
     case PLAYER_DIAL:
@@ -178,11 +187,21 @@ export function dialTurn(action: string, settings: JsonObject, ticks: number): E
 export function dialPush(action: string, settings: JsonObject): Effect[] | undefined {
   if (action !== MULTIMEDIA) return undefined;
   const index = mediaIndex(settings, "Encoder");
-  if (index === VOLUME_DIAL) return [{ kind: "system", command: { kind: "media", key: "mute" } }, { kind: "volume" }];
+  if (index === VOLUME_DIAL) return [{ kind: "mute" }];
   if (index === PLAYER_DIAL) return [{ kind: "system", command: { kind: "media", key: "playPause" } }];
   if (index === BRIGHTNESS_DIAL) return [];
   const key = MEDIA[index];
-  return key ? [{ kind: "system", command: { kind: "media", key } }] : undefined;
+  return key ? media(key) : undefined;
+}
+
+/**
+ * A media key's effect. The volume and mute keys change the volume here rather than going to the app as key
+ * presses: posting those needs the Accessibility permission, and setting the volume doesn't.
+ */
+function media(key: MediaKey): Effect[] {
+  if (key === "volumeUp" || key === "volumeDown") return [{ kind: "volume", by: key === "volumeUp" ? VOLUME_STEP : -VOLUME_STEP }];
+  if (key === "mute") return [{ kind: "mute" }];
+  return [{ kind: "system", command: { kind: "media", key } }];
 }
 
 /** What a built-in dial is called on its control: Stream Deck's built-ins declare no trigger descriptions. */
@@ -242,16 +261,40 @@ function unquote(path: string): string {
 
 /** The real Mac: `open`, the app for system commands, and AppleScript for the volume. */
 export function macExecutor(system: (command: SystemCommand) => void, log: (line: string) => void): Executor {
+  // One script at a time: changing the volume reads it first, and two changes at once would start from the same level.
+  let queue: Promise<unknown> = Promise.resolve();
+  const script = (...lines: string[]): Promise<string | undefined> => {
+    const run = queue.then(
+      () =>
+        new Promise<string | undefined>((resolve) => {
+          execFile("osascript", lines.flatMap((line) => ["-e", line]), { timeout: 3000 }, (error, stdout) => {
+            if (error) log(`osascript failed: ${error.message}`);
+            resolve(error ? undefined : stdout.trim());
+          });
+        })
+    );
+    queue = run;
+    return run;
+  };
   return {
     open: (target) => execFile("open", [target], (error) => error && log(`open ${target} failed: ${error.message}`)),
     system,
-    volume: () =>
-      new Promise((resolve) => {
-        execFile("osascript", ["-e", "output volume of (get volume settings)"], { timeout: 3000 }, (error, stdout) => {
-          const text = stdout.trim();
-          const volume = Number(text);
-          resolve(error || !text || !Number.isFinite(volume) ? undefined : volume);
-        });
-      })
+    volume: async () => {
+      const text = await script("set s to get volume settings", 'return ((output volume of s) as text) & "," & ((output muted of s) as text)');
+      const [level, muted] = (text ?? "").split(",");
+      const number = Number(level);
+      return level && Number.isFinite(number) ? { level: number, muted: muted === "true" } : undefined;
+    },
+    changeVolume: async (by) => {
+      await script(
+        `set v to (output volume of (get volume settings)) + ${Number(by)}`,
+        "if v > 100 then set v to 100",
+        "if v < 0 then set v to 0",
+        "set volume output volume (round v) without output muted"
+      );
+    },
+    toggleMute: async () => {
+      await script("set volume output muted (not (output muted of (get volume settings)))");
+    }
   };
 }

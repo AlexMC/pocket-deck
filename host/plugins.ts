@@ -14,7 +14,7 @@ export const STREAM_DECK_PLUS = 7;
 export const PLUGINS_DIR = join(homedir(), "Library/Application Support/com.elgato.StreamDeck/Plugins");
 export const BUILTINS_DIR = "/Applications/Elgato Stream Deck.app/Contents/Resources/Plugins";
 
-/** How a plugin's code runs: on Node, as its own executable, or in a web view (which Pocket Deck can't do yet). */
+/** How a plugin's code runs: on Node, as its own executable, or as a page in one of the app's web views. */
 export type PluginKind = "node" | "native" | "html";
 
 export type ActionInfo = {

@@ -49,12 +49,20 @@
 .skins .action { cursor: pointer; color: #f9e2af; }
 .skins .chips { display: flex; gap: 4px; min-width: 0; }
 .skins .chip {
-  all: unset; cursor: pointer; flex: 1 1 0; min-width: 0; height: 20px; line-height: 20px; padding: 0 6px; border-radius: 6px; text-align: center;
+  all: unset; cursor: pointer; flex: 1 1 0; min-width: 0; height: 20px; display: flex; align-items: center; border-radius: 6px;
   background: rgba(255, 255, 255, .07); font: 600 10.5px -apple-system, "SF Pro Text", system-ui, sans-serif; color: #cdd6f4;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .15s;
+  transition: background-color .15s;
 }
 .skins .chip:hover { background: rgba(255, 255, 255, .14); }
 .skins .chip.down { background: rgba(255, 255, 255, .24); }
+.skins .chip .name { flex: 1 1 auto; min-width: 0; padding: 0 6px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skins .chip .step + .name { padding: 0 2px; }
+/* ‹ › at the chip's ends, small and quiet until pointed at. */
+.skins .chip .step { flex: none; align-self: stretch; width: 14px; display: grid; place-items: center; font-size: 12px; color: #7f849c; transition: color .15s, background-color .15s; }
+.skins .chip .step:first-child { border-radius: 6px 0 0 6px; }
+.skins .chip .step:last-child { border-radius: 0 6px 6px 0; }
+.skins .chip .step:hover { color: #cdd6f4; background: rgba(255, 255, 255, .1); }
+.skins .chip .step.down { color: #fff; background: rgba(255, 255, 255, .24); }
 
 /* Labelled cells: Island and Mini. */
 .skins .cell {
@@ -90,10 +98,17 @@
 .skins[data-skin="island"] .foot { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; margin: 0 12px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .1); }
 .skins[data-skin="island"] .foot .chips { grid-column: 1 / -1; }
 
-/* ---- Dock: a fixed-height bar; keys magnify upwards out of it, like the macOS Dock */
-.skins[data-skin="dock"] .shell { left: 50%; bottom: 8px; transform: translateX(-50%); height: 58px; display: flex; align-items: flex-end; gap: 6px; padding: 0 10px 8px; border-radius: 18px; }
-.skins[data-skin="dock"] .slot { position: relative; flex: none; width: 42px; height: 42px; transition: width .1s; }
-.skins[data-skin="dock"] .slot .tile { position: absolute; left: 50%; bottom: 0; width: 42px; height: 42px; margin-left: -21px; transform-origin: bottom center; transition: transform .1s; }
+/* ---- Dock: a fixed-height bar; keys magnify upwards out of it, like the macOS Dock (skins.ts places them) */
+.skins[data-skin="dock"] .shell { left: 50%; bottom: 8px; transform: translateX(-50%); height: 58px; }
+.skins[data-skin="dock"] .bar { position: absolute; top: 0; bottom: 0; left: 0; right: 0; border-radius: 18px; }
+.skins[data-skin="dock"] .row { position: relative; height: 100%; display: flex; align-items: flex-end; gap: 6px; padding: 0 10px 8px; }
+.skins[data-skin="dock"] .slot { position: relative; flex: none; width: 42px; height: 42px; }
+.skins[data-skin="dock"] .slot .tile { position: absolute; left: 0; bottom: 0; width: 42px; height: 42px; transform-origin: bottom center; }
+/* Arriving and following the pointer are drawn frame by frame (skins.ts); letting go eases everything back. */
+.skins[data-skin="dock"] .shell.settling .tile,
+.skins[data-skin="dock"] .shell.settling .sep,
+.skins[data-skin="dock"] .shell.settling .status { transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
+.skins[data-skin="dock"] .shell.settling .bar { transition: left .22s cubic-bezier(.2, .8, .2, 1), right .22s cubic-bezier(.2, .8, .2, 1); }
 .skins[data-skin="dock"] .sep { width: 1px; height: 34px; margin: 0 4px 4px; background: rgba(255, 255, 255, .2); }
 .skins[data-skin="dock"] .status { display: grid; align-content: center; gap: 3px; width: 230px; height: 42px; padding: 0 10px; border-radius: 10px; background: rgba(0, 0, 0, .4); }
 .skins[data-skin="dock"] .status .chips { display: none; }

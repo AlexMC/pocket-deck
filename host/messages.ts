@@ -52,8 +52,41 @@ export type KeyTitle = {
  */
 export type KeyView = { image?: string; glance?: Glance | null; title?: KeyTitle; name?: string };
 
+/**
+ * One item of a plugin's own dial layout (a layout file rather than one of Stream Deck's `$X1`…), placed in the
+ * quarter's 200 × 100 canvas, as the file describes it with what the plugin last set for it on top.
+ */
+export type LayoutItem = {
+  key: string;
+  type: "text" | "pixmap" | "bar" | "gbar";
+  /** x, y, width, height. */
+  rect: [number, number, number, number];
+  /** Text; a picture's data URL; a bar's level within `range`. */
+  value?: string | number;
+  hidden?: boolean;
+  opacity?: number;
+  zOrder?: number;
+  background?: string;
+  font?: { size?: number; weight?: number };
+  alignment?: "left" | "center" | "right";
+  color?: string;
+  overflow?: "clip" | "ellipsis" | "fade";
+  range?: { min: number; max: number };
+  barColor?: string;
+  barBackground?: string;
+};
+
 /** What a dial shows in its quarter of the strip when its plugin sends items (setFeedback) rather than a canvas. */
-export type DialFeedback = { layout: string; title?: string; value?: string; /** 0-100. */ indicator?: number; icon?: string };
+export type DialFeedback = {
+  layout: string;
+  title?: string;
+  value?: string;
+  /** 0-100. */
+  indicator?: number;
+  icon?: string;
+  /** The items of a plugin's own layout, drawn where it places them instead of in a built-in layout. */
+  items?: LayoutItem[];
+};
 export type DialView = { canvas?: string; trigger: Trigger; present: boolean; glance?: DialGlance; feedback?: DialFeedback };
 
 export type ProfileView = {

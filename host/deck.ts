@@ -26,7 +26,8 @@ import {
 } from "./builtins.ts";
 import { glanceOf, parseDialGlance, parseGlance } from "./glance.ts";
 import { isObject, numberField, parseJson, stringField, type JsonObject } from "./guards.ts";
-import { findImage, imageData } from "./images.ts";
+import { drawable, findImage, imageData } from "./images.ts";
+import { isBuiltinLayout, readLayout, restyle } from "./layouts.ts";
 import {
   DIAL_COUNT,
   KEY_COUNT,
@@ -49,8 +50,6 @@ export const LINK_PREFIX = "pocketdeck://plugins/message";
 const DEVICE_INFO = { name: "Pocket Deck", size: { columns: 4, rows: 2 }, type: 7 };
 const RESTART_MS = 2000;
 const KILL_AFTER_MS = 3000;
-/** The app changes the volume a moment after the host asks; the dial reads it again after this. */
-const VOLUME_SETTLE_MS = 150;
 const DEFAULT_LAYOUT = "$X1";
 const VOLUME_LAYOUT = "$B1";
 
@@ -76,6 +75,8 @@ type Instance = {
   titles: (string | undefined)[];
   canvas?: string;
   feedback: Omit<DialFeedback, "layout">;
+  /** Everything setFeedback set, by item key, for a plugin's own layout: each key's properties merged as they come. */
+  items: Record<string, JsonObject>;
   layout?: string;
   trigger: Trigger;
   /** What the plugin says the key or dial means (sent under Pocket Deck only); null: a key it left blank. */
@@ -99,9 +100,17 @@ type Running = {
   pending: string[];
   /** A launch is waiting for the previous process to exit. */
   waiting?: boolean;
+  /** Runs in the app's web view (an HTML plugin), not as a process. */
+  web?: boolean;
 };
 
-type Options = { nodePath: string; log: (line: string) => void; executor: Executor; version?: string };
+/** A web plugin to start: what the app's web view needs to load it and connect it to this deck, as Stream Deck does. */
+export type WebPluginStart = { uuid: string; runtimeId: string; html: string; dir: string; port: number; info: string };
+
+/** Where HTML plugins run: the app's hidden web views. Without it (tests of other things, a bare host) they can't. */
+export type WebPlugins = { start(plugin: WebPluginStart): void; stop(uuid: string): void };
+
+type Options = { nodePath: string; log: (line: string) => void; executor: Executor; web?: WebPlugins; version?: string };
 
 export type Library = {
   /** The profiles to show, in tab order. */
@@ -114,7 +123,7 @@ export type Library = {
 
 export class Deck {
   readonly profiles: Profile[];
-  /** The plugins Pocket Deck runs: the Node and native ones the shown profiles use. */
+  /** The plugins Pocket Deck runs: the Node, native and (with the app) HTML ones the shown profiles use. */
   readonly hosted: Plugin[];
   private readonly instances: Instance[] = [];
   private readonly byContext = new Map<string, Instance>();
@@ -157,7 +166,7 @@ export class Deck {
       const owner = owners.get(slot.action);
       const plugin = owner?.plugin ?? (slot.plugin ? installed.get(slot.plugin) : undefined);
       const builtin = isBuiltin(slot.action);
-      const runs = !builtin && (plugin?.kind === "node" || plugin?.kind === "native") && owner !== undefined;
+      const runs = !builtin && owner !== undefined && (plugin?.kind === "node" || plugin?.kind === "native" || (plugin?.kind === "html" && options.web !== undefined));
       const context = contextOf(key);
       const instance: Instance = {
         context,
@@ -174,6 +183,7 @@ export class Deck {
         images: [],
         titles: [],
         feedback: {},
+        items: {},
         trigger: { ...owner?.action.trigger, ...(builtin && slot.controller === "Encoder" ? dialTrigger(slot.action, slot.settings) : {}) },
         ...(parent ? { parent } : {}),
         routine: [],
@@ -188,7 +198,7 @@ export class Deck {
           : !plugin
             ? { id: slot.plugin ?? slot.action, reason: "its plugin isn't installed" }
             : plugin.kind === "html"
-              ? { id: plugin.uuid, reason: `${plugin.name} is an HTML plugin, which Pocket Deck can't run yet` }
+              ? { id: plugin.uuid, reason: `${plugin.name} is an HTML plugin, which needs the Pocket Deck app to run` }
               : !owner
                 ? { id: plugin.uuid, reason: `${plugin.name}'s manifest doesn't list it` }
                 : { id: plugin.uuid, reason: `${plugin.name} has no code Pocket Deck can run` };
@@ -275,7 +285,7 @@ export class Deck {
       if (active) this.launch(plugin);
       else void this.halt(plugin.uuid);
     }
-    if (active) this.builtinsAppear();
+    if (active) this.readVolumes();
     this.emitSnapshot();
   }
 
@@ -422,7 +432,7 @@ export class Deck {
     if (!plugin.code) return;
     run.stopping = false;
     run.runtimeId = randomUUID().toUpperCase();
-    const info = {
+    const info = JSON.stringify({
       application: { font: ".AppleSystemUIFont", language: "en", platform: "mac", platformVersion: process.platform, version: this.options.version ?? "7.6.1.0" },
       colors: {
         buttonMouseOverBackgroundColor: "#464646FF",
@@ -434,8 +444,15 @@ export class Deck {
       devicePixelRatio: 2,
       devices: [{ id: DEVICE_ID, ...DEVICE_INFO }],
       plugin: { uuid: plugin.uuid, version: plugin.version }
-    };
-    const args = ["-port", String(this.port), "-pluginUUID", run.runtimeId, "-registerEvent", "registerPlugin", "-info", JSON.stringify(info)];
+    });
+    // An HTML plugin is a page: the app loads it in a hidden web view and connects it here, as Stream Deck does.
+    if (plugin.kind === "html") {
+      this.options.web?.start({ uuid: plugin.uuid, runtimeId: run.runtimeId, html: plugin.code, dir: plugin.dir, port: this.port, info });
+      run.web = true;
+      this.options.log(`Launched ${plugin.name} (web view)`);
+      return;
+    }
+    const args = ["-port", String(this.port), "-pluginUUID", run.runtimeId, "-registerEvent", "registerPlugin", "-info", info];
     // A native plugin is its own executable; a Node plugin runs on the Node that runs the host.
     const [command, argv] = plugin.kind === "native" ? [plugin.code, args] : [this.options.nodePath, [plugin.code, ...args]];
     const child = spawn(command, argv, {
@@ -474,9 +491,15 @@ export class Deck {
       instance.images = [];
       instance.titles = [];
       instance.feedback = {};
+      instance.items = {};
       delete instance.canvas;
       delete instance.layout;
       instance.trigger = { ...instance.action?.trigger };
+    }
+    if (run.web) {
+      run.web = false;
+      this.options.web?.stop(uuid);
+      return;
     }
     const child = run.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -508,7 +531,17 @@ export class Deck {
       this.command(run, message);
     });
     socket.on("close", () => {
-      if (run?.socket === socket) run.socket = undefined;
+      if (!run || run.socket !== socket) return;
+      run.socket = undefined;
+      // A page has no exit to watch: its socket closing is how a web plugin is seen to stop (a crash, a reload).
+      const current = run;
+      if (current.web && !current.stopping && this.active) {
+        this.options.log(`${current.plugin.name} disconnected; restarting its page`);
+        current.web = false;
+        this.options.web?.stop(current.plugin.uuid);
+        clearTimeout(current.restart);
+        current.restart = setTimeout(() => this.launch(current.plugin), RESTART_MS);
+      }
     });
   }
 
@@ -538,7 +571,7 @@ export class Deck {
         const list = event === "setImage" ? instance.images : instance.titles;
         const value = stringField(payload, event === "setImage" ? "image" : "title");
         const state = numberField(payload, "state");
-        const target = event === "setImage" && value === "" ? undefined : value;
+        const target = event === "setImage" ? (value ? drawable(value) : undefined) : value;
         if (state !== undefined && Number.isInteger(state) && state >= 0) list[state] = target;
         else list.splice(0, list.length, ...Array.from({ length: stateCount(instance) }, () => target));
         this.updated(instance);
@@ -619,8 +652,14 @@ export class Deck {
     }
   }
 
-  /** setFeedback: a full canvas, or layout items (each a value, or an object with one) merged into what the dial shows. */
+  /**
+   * setFeedback: a full canvas, or layout items (each a value, or an object with one) merged into what the dial
+   * shows: the items a built-in layout draws, and every item by key for a plugin's own layout.
+   */
   private feedbackSent(instance: Instance, payload: JsonObject): void {
+    for (const [key, sent] of Object.entries(payload)) {
+      if (key !== "full-canvas") instance.items[key] = { ...instance.items[key], ...(isObject(sent) ? sent : { value: sent }) };
+    }
     const item = (key: string): unknown => (isObject(payload[key]) ? payload[key].value : payload[key]);
     const canvas = item("full-canvas");
     if (typeof canvas === "string") instance.canvas = canvas;
@@ -632,7 +671,7 @@ export class Deck {
     if (typeof indicator === "number" && Number.isFinite(indicator)) instance.feedback.indicator = Math.max(0, Math.min(100, indicator));
     const icon = item("icon");
     if (typeof icon === "string" && instance.plugin) {
-      const image = icon.startsWith("data:") ? icon : imageData(findImage(instance.plugin.dir, icon));
+      const image = icon.startsWith("data:") ? drawable(icon) : imageData(findImage(instance.plugin.dir, icon));
       if (image) instance.feedback.icon = image;
     }
   }
@@ -660,25 +699,24 @@ export class Deck {
     this.pages.set(profile.id, page);
     this.store.profile = profile.id;
     for (const instance of this.onView()) if (instance.runs) this.sendAction(instance, "willAppear", this.payload(instance));
-    this.builtinsAppear();
+    this.readVolumes();
     this.emitSnapshot();
   }
 
   // ---- Built-in actions
 
-  /** Built-ins that show something live start showing it. */
-  private builtinsAppear(): void {
-    for (const instance of this.onView()) {
-      if (!instance.parent && instance.slot.controller === "Encoder" && isVolumeDial(instance.slot.action, instance.settings)) this.readVolume(instance);
-    }
-  }
-
-  private readVolume(instance: Instance): void {
+  /** The volume dials on view show the volume as it is now. */
+  private readVolumes(): void {
+    const dials = this.onView().filter((instance) => !instance.parent && instance.slot.controller === "Encoder" && isVolumeDial(instance.slot.action, instance.settings));
+    if (!dials.length) return;
     void this.options.executor.volume().then((volume) => {
-      if (volume === undefined) return;
-      instance.feedback = { title: "Volume", value: `${Math.round(volume)}%`, indicator: Math.max(0, Math.min(100, volume)) };
-      instance.layout = VOLUME_LAYOUT;
-      this.updated(instance);
+      if (!volume) return;
+      const level = Math.max(0, Math.min(100, volume.level));
+      for (const instance of dials) {
+        instance.feedback = { title: "Volume", value: volume.muted ? "Muted" : `${Math.round(level)}%`, indicator: volume.muted ? 0 : level };
+        instance.layout = VOLUME_LAYOUT;
+        this.updated(instance);
+      }
     });
   }
 
@@ -711,7 +749,10 @@ export class Deck {
           void this.runRoutine(instance);
           break;
         case "volume":
-          setTimeout(() => this.readVolume(instance), VOLUME_SETTLE_MS).unref();
+          void this.options.executor.changeVolume(effect.by).then(() => this.readVolumes());
+          break;
+        case "mute":
+          void this.options.executor.toggleMute().then(() => this.readVolumes());
           break;
       }
     }
@@ -836,12 +877,24 @@ export class Deck {
     // built-in dial is named by what it does ("Volume"), not by its action ("Multimedia").
     const title = this.title(instance)?.text ?? (instance.builtin ? instance.trigger.rotate : undefined) ?? instance.action?.name ?? instance.slot.name;
     const icon = this.image(instance);
+    const layout = instance.layout ?? instance.action?.layout ?? DEFAULT_LAYOUT;
     const feedback: DialFeedback = {
-      layout: instance.layout ?? instance.action?.layout ?? DEFAULT_LAYOUT,
+      layout,
       ...(title ? { title } : {}),
       ...(icon ? { icon } : {}),
       ...instance.feedback
     };
+    // A plugin's own layout: each item as the file has it, with the action's title and icon in the items keyed so
+    // (as Stream Deck fills them), and what the plugin set on top.
+    const dir = instance.plugin?.dir;
+    const items = dir && !isBuiltinLayout(layout) ? readLayout(dir, layout) : undefined;
+    if (dir && items) {
+      const defaults: Record<string, string | undefined> = { title, icon };
+      feedback.items = items.map((item) => {
+        const filled = item.value === undefined && defaults[item.key] !== undefined ? { ...item, value: defaults[item.key] } : item;
+        return instance.items[item.key] ? restyle(filled, instance.items[item.key], dir) : filled;
+      });
+    }
     return {
       trigger: instance.trigger,
       present: true,

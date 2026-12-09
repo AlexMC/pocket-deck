@@ -2,8 +2,8 @@
 // It connects to the station's host: on this Mac, or over Tailscale on the Mac with the Stream Deck.
 
 import { isObject, stringField } from "../host/guards.ts";
-import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialFeedback, type DialView, type HostMessage, type KeyTitle, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
-import { createSkins, SKIN_NAMES, SKINS, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
+import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialFeedback, type DialView, type HostMessage, type KeyTitle, type LayoutItem, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
+import { canRotate, createSkins, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
 
 declare global {
   interface Window {
@@ -95,8 +95,6 @@ const preferences = readPreferences(config.preferences);
 const HOLD_MS = 500;
 /** Scrolling this far turns a dial one tick. */
 const TICK_PX = 36;
-const REPEAT_DELAY_MS = 420;
-const REPEAT_MS = 90;
 const DEFAULT_PUCK = 3;
 const SIZE_ICONS: Record<Size, string> = {
   full: '<svg width="16" height="12" viewBox="0 0 16 12"><rect x=".5" y=".5" width="15" height="11" rx="2" fill="none" stroke="#9aa"/><rect x="3" y="2.5" width="10" height="4" fill="#9aa"/><circle cx="4" cy="9" r="1.2" fill="#9aa"/><circle cx="8" cy="9" r="1.2" fill="#9aa"/><circle cx="12" cy="9" r="1.2" fill="#9aa"/></svg>',
@@ -160,11 +158,11 @@ const skins = createSkins(element("skins"), {
   keyUp,
   wheel: onWheel,
   dialDown,
+  turn,
   dialUp,
   hoverDial: (index) => {
     hovered = index;
   },
-  cycleProfile: () => cycleProfile(1),
   layout: (layout) => {
     nativeSkin = layout.skin;
     native({ type: "skinLayout", ...layout });
@@ -300,7 +298,7 @@ const keys = Array.from({ length: KEY_COUNT }, (_, index) => {
 });
 
 /** A dial's feedback drawn in its quarter of the strip, for plugins that send items instead of a canvas. */
-type FeedbackParts = { box: HTMLElement; title: HTMLElement; icon: HTMLImageElement; value: HTMLElement; bar: HTMLElement; fill: HTMLElement };
+type FeedbackParts = { box: HTMLElement; title: HTMLElement; icon: HTMLImageElement; value: HTMLElement; bar: HTMLElement; fill: HTMLElement; items: HTMLElement };
 
 function feedbackParts(): FeedbackParts {
   const part = (className: string) => Object.assign(document.createElement("div"), { className });
@@ -313,9 +311,10 @@ function feedbackParts(): FeedbackParts {
   const bar = part("fb-bar");
   const fill = part("fb-fill");
   bar.append(fill);
-  box.append(title, icon, value, bar);
+  const items = part("fb-items");
+  box.append(title, icon, value, bar, items);
   box.hidden = true;
-  return { box, title, icon, value, bar, fill };
+  return { box, title, icon, value, bar, fill, items };
 }
 
 const dials = Array.from({ length: DIAL_COUNT }, (_, index) => {
@@ -456,12 +455,20 @@ const WITH_INDICATOR = ["$B1", "$B2", "$C1"];
 
 /**
  * A dial's feedback items in Stream Deck's layout for them: the title on top, the icon left (centred in `$X1`),
- * the value, and an indicator bar. A plugin's own layout file names items we can't place, so it gets `$B1`,
- * which shows every item there is.
+ * the value, and an indicator bar. A plugin's own layout comes with its items placed, and is drawn as they are; one
+ * the host couldn't read gets `$B1`, which shows every item there is.
  */
 function renderFeedback(parts: FeedbackParts, feedback: DialFeedback | undefined): void {
   parts.box.hidden = !feedback || feedback.layout === "$A0";
   if (!feedback || parts.box.hidden) return;
+  const own = feedback.items;
+  for (const part of [parts.title, parts.icon, parts.value, parts.bar]) part.hidden = own !== undefined;
+  parts.items.hidden = own === undefined;
+  if (own) {
+    parts.box.dataset.layout = "own";
+    renderItems(parts.items, own);
+    return;
+  }
   const layout = LAYOUTS.includes(feedback.layout) ? feedback.layout : "$B1";
   parts.box.dataset.layout = layout;
   parts.title.textContent = feedback.title ?? "";
@@ -473,6 +480,65 @@ function renderFeedback(parts: FeedbackParts, feedback: DialFeedback | undefined
   parts.value.hidden = !feedback.value || !WITH_VALUE.includes(layout);
   parts.bar.hidden = feedback.indicator === undefined || !WITH_INDICATOR.includes(layout);
   parts.fill.style.width = `${clamp(feedback.indicator ?? 0, 0, 100)}%`;
+}
+
+/** A length in the strip's units, where a quarter is 200 × 100. */
+const units = (length: number) => `calc(var(--s) * ${length})`;
+
+/**
+ * A plugin's own layout: each shown item where its file places it, lowest zOrder first. The elements already drawn
+ * are reused, so a picture the plugin redraws every second (a clock face) doesn't flicker.
+ */
+function renderItems(container: HTMLElement, items: LayoutItem[]): void {
+  const shown = items.filter((item) => !item.hidden).sort((a, b) => (a.zOrder ?? 0) - (b.zOrder ?? 0));
+  shown.forEach((item, index) => {
+    const existing = container.children[index];
+    let node = existing instanceof HTMLElement && existing.dataset.type === item.type ? existing : undefined;
+    if (!node) {
+      node = document.createElement(item.type === "pixmap" ? "img" : "div");
+      node.dataset.type = item.type;
+      node.className = `item-${item.type}`;
+      if (item.type === "bar" || item.type === "gbar") node.append(document.createElement("div"));
+      if (existing) existing.replaceWith(node);
+      else container.append(node);
+    }
+    drawItem(node, item);
+  });
+  while (container.children.length > shown.length) container.lastElementChild?.remove();
+}
+
+function drawItem(node: HTMLElement, item: LayoutItem): void {
+  const [x, y, width, height] = item.rect;
+  Object.assign(node.style, {
+    left: units(x),
+    top: units(y),
+    width: units(width),
+    height: units(height),
+    opacity: item.opacity === undefined ? "" : String(item.opacity),
+    background: item.background ?? ""
+  });
+  if (node instanceof HTMLImageElement) {
+    const source = typeof item.value === "string" ? item.value : "";
+    if (node.getAttribute("src") !== source) node.src = source;
+    node.style.visibility = source ? "" : "hidden";
+  } else if (item.type === "text") {
+    node.textContent = item.value === undefined ? "" : String(item.value);
+    Object.assign(node.style, {
+      fontSize: units(item.font?.size ?? 16),
+      fontWeight: String(item.font?.weight ?? 400),
+      lineHeight: units(height),
+      textAlign: item.alignment ?? "center",
+      color: item.color ?? ""
+    });
+    node.dataset.overflow = item.overflow ?? "ellipsis";
+  } else {
+    // A bar: its level within its range, filled from the left.
+    const range = item.range ?? { min: 0, max: 100 };
+    const level = typeof item.value === "number" ? clamp((item.value - range.min) / (range.max - range.min), 0, 1) : 0;
+    if (item.barBackground) node.style.background = item.barBackground;
+    const fill = node.firstElementChild;
+    if (fill instanceof HTMLElement) Object.assign(fill.style, { width: `${level * 100}%`, background: item.barColor ?? "" });
+  }
 }
 
 function puckIndex(): number {
@@ -490,11 +556,6 @@ function renderPuck(): void {
 /** A dial's name on its control: what turning it does, else what pressing it does. */
 function dialName(dial: DialView, index: number): string {
   return dial.trigger.rotate ?? dial.trigger.push ?? `Dial ${index + 1}`;
-}
-
-/** A dial described without a turn doesn't turn; one described not at all might. */
-function canRotate(dial: DialView): boolean {
-  return dial.present && (dial.trigger.rotate !== undefined || dial.trigger.push === undefined);
 }
 
 /** What a dial does, for its control's tooltip: turn, press, tap. */
@@ -746,21 +807,38 @@ for (const { zone, cap, left, push, right, index } of dials) {
     });
   }
 
-  // The strip is a touchscreen: a click is a tap, a long click a long touch, where it landed in the dial's 200 × 100 canvas.
+  // The strip is a touchscreen: a click is a tap, a long click a long touch, where it landed in the dial's 200 × 100
+  // canvas. Dragging sideways instead turns the dial, one tick per DRAG_TICK_PX, like a knob.
   let touchStart = 0;
+  let dragStart = 0;
+  let dragAnchor = 0;
+  let dragging = false;
   zone.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !snapshot?.active) return;
     zone.setPointerCapture(event.pointerId);
     zone.classList.add("down");
     touchStart = performance.now();
+    dragStart = dragAnchor = event.clientX;
+    dragging = false;
+  });
+  zone.addEventListener("pointermove", (event) => {
+    if (!touchStart) return;
+    if (!dragging && Math.abs(event.clientX - dragStart) < DRAG_START_PX) return;
+    dragging = true;
+    const ticks = Math.trunc((event.clientX - dragAnchor) / DRAG_TICK_PX);
+    if (!ticks) return;
+    dragAnchor += ticks * DRAG_TICK_PX;
+    turn(index, ticks);
   });
   zone.addEventListener("pointerup", (event) => {
     if (!touchStart) return;
     zone.classList.remove("down");
-    const box = zone.getBoundingClientRect();
-    const x = Math.min(200, Math.max(0, ((event.clientX - box.left) / box.width) * 200));
-    const y = Math.min(100, Math.max(0, ((event.clientY - box.top) / box.height) * 100));
-    send({ type: "touch", index, hold: performance.now() - touchStart >= HOLD_MS, x, y });
+    if (!dragging) {
+      const box = zone.getBoundingClientRect();
+      const x = Math.min(200, Math.max(0, ((event.clientX - box.left) / box.width) * 200));
+      const y = Math.min(100, Math.max(0, ((event.clientY - box.top) / box.height) * 100));
+      send({ type: "touch", index, hold: performance.now() - touchStart >= HOLD_MS, x, y });
+    }
     touchStart = 0;
   });
   zone.addEventListener("pointercancel", () => {
@@ -818,6 +896,10 @@ addEventListener("keydown", (event) => {
   }
   if (/^[1-8]$/.test(event.key) && !event.ctrlKey && !event.altKey) {
     if (!event.repeat) keyDown(Number(event.key) - 1);
+  } else if (event.ctrlKey && event.altKey && /^Digit[1-9]$/.test(event.code)) {
+    // ⌃⌥1–9: straight to that profile (by code: with ⌥ held, the key is a symbol).
+    const profile = snapshot?.profiles[Number(event.code.slice(5)) - 1];
+    if (profile) send({ type: "profile", id: profile.id });
   } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && event.ctrlKey && event.altKey) {
     cycleProfile(event.key === "ArrowRight" ? 1 : -1);
   } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && event.ctrlKey && event.altKey) {

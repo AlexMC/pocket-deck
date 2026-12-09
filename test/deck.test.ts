@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Executor, SystemCommand } from "../host/builtins.ts";
-import { contextOf, Deck, type Library } from "../host/deck.ts";
+import { contextOf, Deck, type Library, type WebPluginStart } from "../host/deck.ts";
 import { isObject, parseJson, type JsonObject } from "../host/guards.ts";
 import type { HostMessage, Snapshot } from "../host/messages.ts";
 import { discoverPlugins } from "../host/plugins.ts";
@@ -31,6 +31,12 @@ const lines: string[] = [];
 const flashes: Extract<HostMessage, { type: "flash" }>[] = [];
 const opened: string[] = [];
 const commands: SystemCommand[] = [];
+/** Volume changes in points, and "mute" for each mute toggle. */
+const volumeChanges: (number | "mute")[] = [];
+/** What the deck asked the app's web views to do: the fake app below runs each page as the fixture plugin. */
+const webStarts: WebPluginStart[] = [];
+const webStops: string[] = [];
+const pages = new Map<string, ChildProcess>();
 let deck: Deck;
 let store: Store;
 let library: Library;
@@ -128,7 +134,15 @@ const executor: Executor = {
     commands.push(command);
     changed();
   },
-  volume: async () => 40
+  volume: async () => ({ level: 40, muted: false }),
+  changeVolume: async (by) => {
+    volumeChanges.push(by);
+    changed();
+  },
+  toggleMute: async () => {
+    volumeChanges.push("mute");
+    changed();
+  }
 };
 
 let snapshot: Snapshot;
@@ -148,6 +162,16 @@ before(async () => {
     "3,1": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "seven" } },
     "2,0": { controller: "Encoder", uuid: `${UUID}.dial` }
   });
+  // The dial's own layout (the fixture switches to it with setFeedbackLayout): text items in the 200 × 100 canvas.
+  writeFileSync(join(pluginDir, "layout.json"), JSON.stringify({
+    id: "Mine",
+    items: [
+      { key: "title", type: "text", rect: [16, 10, 176, 26], font: { size: 16, weight: 600 }, alignment: "left" },
+      { key: "value", type: "text", rect: [76, 40, 108, 30], font: { size: 24, weight: 600 }, alignment: "right" },
+      { key: "value2", type: "text", rect: [76, 71, 108, 26], alignment: "right", color: "#999999" },
+      { key: "broken", type: "text", rect: [0, 0] }
+    ]
+  }));
   // Plugins name page folders by the page UUID in base32hex, plus a letter.
   writeProfile(pluginDir, "Two", { "0,0": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "zero" } } }, { id: "9cb0b89b-2b37-43c2-9f08-7a31be82bd56", folder: "JIOBH6PB6T1S57O8F8ORT0LTAOZ" });
   writeProfile(pluginDir, "Three", {
@@ -192,7 +216,7 @@ before(async () => {
           }
         },
         "1,1": { controller: "Keypad", uuid: "com.elgato.streamdeck.system.multimedia", settings: { actionIdx: 1 } },
-        "2,1": { controller: "Keypad", uuid: "html.plugin.act" },
+        "2,1": { controller: "Keypad", uuid: "missing.plugin.act" },
         "3,1": { controller: "Keypad", uuid: "com.elgato.streamdeck.page.indicator" },
         volume: { controller: "Encoder", at: "0,0", uuid: "com.elgato.streamdeck.system.multimedia", settings: { actionIdx: 18 } }
       }
@@ -201,7 +225,8 @@ before(async () => {
       id: PAGE_TWO,
       actions: {
         "0,0": { controller: "Keypad", uuid: "com.elgato.streamdeck.page.previous" },
-        "1,0": { controller: "Keypad", uuid: `${NATIVE}.act`, settings: { name: "two" } }
+        "1,0": { controller: "Keypad", uuid: `${NATIVE}.act`, settings: { name: "two" } },
+        "2,0": { controller: "Keypad", uuid: "html.plugin.act", settings: { name: "web" } }
       }
     }
   ]);
@@ -228,6 +253,25 @@ before(async () => {
     log: (line) => {
       lines.push(line);
       changed();
+    },
+    // The app's web view, faked: the page is the fixture plugin, given what connectElgatoStreamDeckSocket would get.
+    web: {
+      start: (plugin) => {
+        webStarts.push(plugin);
+        const page = spawn(process.execPath, [FIXTURE, "-port", String(plugin.port), "-pluginUUID", plugin.runtimeId, "-registerEvent", "registerPlugin", "-info", plugin.info], { stdio: ["ignore", "pipe", "inherit"] });
+        page.stdout?.setEncoding("utf8").on("data", (text: string) => {
+          lines.push(...text.split("\n").filter(Boolean));
+          changed();
+        });
+        pages.set(plugin.uuid, page);
+        changed();
+      },
+      stop: (uuid) => {
+        webStops.push(uuid);
+        pages.get(uuid)?.kill();
+        pages.delete(uuid);
+        changed();
+      }
     }
   });
   deck.subscribe((message) => {
@@ -377,7 +421,7 @@ test("shows a Stream Deck profile's images and titles, and runs its native plugi
   const appear = await until(() => messages("willAppear", NATIVE)[0], "the native plugin's willAppear");
   assert.equal(appear.action, `${NATIVE}.act`);
   await until(() => snapshot.keys[0].image === "data:key/native", "the native plugin's key");
-  assert.ok(lines.some((line) => line.includes("html.plugin") && line.includes("HTML plugin")), "says why the web plugin's action can't run");
+  assert.ok(lines.some((line) => line.includes("missing.plugin") && line.includes("isn't installed")), "says why an action can't run");
 });
 
 test("moves a two-state key to its next state on release, with the plugin's title for it", TIMEOUT, async () => {
@@ -403,12 +447,31 @@ test("does Stream Deck's built-in actions, and flashes an action it can't run", 
     { kind: "media", key: "playPause" }
   ]);
   assert.deepEqual(flashes, [{ type: "flash", target: "key", index: 6, kind: "alert" }]);
-  // The volume dial shows the volume, and turning it sends one key per tick.
+  // The volume dial shows the volume; turning it changes the volume by a volume key's step per tick, and pressing
+  // it mutes, all without key presses (which would need Accessibility).
   const feedback = await until(() => snapshot.dials[0].feedback?.value === "40%" && snapshot.dials[0].feedback, "the volume");
   assert.equal(feedback.title, "Volume");
   assert.equal(feedback.indicator, 40);
   deck.dialRotate(0, 2);
-  assert.deepEqual(commands.slice(2), [{ kind: "media", key: "volumeUp" }, { kind: "media", key: "volumeUp" }]);
+  deck.dialPress(0, true);
+  deck.dialPress(0, false);
+  await until(() => volumeChanges.length === 2, "the volume changes");
+  assert.deepEqual(volumeChanges, [12.5, "mute"]);
+  assert.equal(commands.length, 2);
+});
+
+test("draws a dial in its plugin's own layout, item by item, with what the plugin sets", TIMEOUT, async () => {
+  deck.selectProfile(ONE);
+  const items = await until(() => snapshot.dials[2].feedback?.items?.some((item) => item.value === "Lisbon") && snapshot.dials[2].feedback?.items, "the layout's items");
+  // The malformed item is left out; the title item gets the action's title; the value keeps the file's weight
+  // under the plugin's size.
+  assert.deepEqual(items, [
+    { key: "title", type: "text", rect: [16, 10, 176, 26], font: { size: 16, weight: 600 }, alignment: "left", value: "Dial" },
+    { key: "value", type: "text", rect: [76, 40, 108, 30], font: { size: 22, weight: 600 }, alignment: "right", value: "7:40" },
+    { key: "value2", type: "text", rect: [76, 71, 108, 26], alignment: "right", color: "#999999", value: "Lisbon" }
+  ]);
+  // The tests after this one use the built-ins profile.
+  deck.selectProfile(`sd:${MINE}`);
 });
 
 test("changes page with Stream Deck's page actions and the panel's page dots", TIMEOUT, async () => {
@@ -445,6 +508,20 @@ test("a Stream Deck profile made from a plugin's keeps the settings Pocket Deck 
   assert.equal(migrated.actionSettings(context("1,0")), undefined);
   await three.close();
   migrated.flush();
+});
+
+test("runs an HTML plugin in the app's web view, and starts its page again when it drops", TIMEOUT, async () => {
+  const start = await until(() => webStarts.find((plugin) => plugin.uuid === "html.plugin"), "the web plugin's start");
+  assert.ok(start.html.endsWith("html.plugin.sdPlugin/index.html") && start.dir.endsWith("html.plugin.sdPlugin"));
+  const info = parseJson(start.info);
+  assert.ok(isObject(info) && isObject(info.plugin) && info.plugin.uuid === "html.plugin", "the page is told which plugin it is");
+  deck.selectProfile(`sd:${MINE}`);
+  deck.selectPage(1);
+  await until(() => snapshot.keys[2].image === "data:key/web", "the web plugin's key");
+  // The page dies (a crash, a reload): its socket closes, and the deck starts the page again.
+  pages.get("html.plugin")?.kill();
+  await until(() => webStarts.filter((plugin) => plugin.uuid === "html.plugin").length === 2, "the page started again");
+  assert.ok(webStops.includes("html.plugin"), "the dead page is torn down first");
 });
 
 test("accepts only well-formed panel input", () => {
