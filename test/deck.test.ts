@@ -33,6 +33,8 @@ const opened: string[] = [];
 const commands: SystemCommand[] = [];
 /** Volume changes in points, and "mute" for each mute toggle. */
 const volumeChanges: (number | "mute")[] = [];
+/** The global settings the Stream Deck app keeps, by plugin: the keychain, faked. */
+const streamDeckGlobals: Record<string, JsonObject> = {};
 /** What the deck asked the app's web views to do: the fake app below runs each page as the fixture plugin. */
 const webStarts: WebPluginStart[] = [];
 const webStops: string[] = [];
@@ -65,8 +67,14 @@ function writeProfile(pluginDir: string, name: string, actions: Record<string, P
 }
 
 /** Writes a Stream Deck app profile folder (ProfilesV3) with its pages, each a map of placed actions and images. */
-function writeStreamDeckProfile(uuid: string, name: string, pages: { id: string; actions: Record<string, Placed>; images?: Record<string, Buffer> }[], model = "20GBD9901"): void {
-  const dir = join(root, "profiles", `${uuid}.sdProfile`);
+function writeStreamDeckProfile(
+  uuid: string,
+  name: string,
+  pages: { id: string; actions: Record<string, Placed>; images?: Record<string, Buffer> }[],
+  model = "20GBD9901",
+  base = join(root, "profiles")
+): void {
+  const dir = join(base, `${uuid}.sdProfile`);
   const template = "ffffffff-0000-4000-8000-00000000000f";
   for (const page of [...pages, { id: template, actions: {} }]) {
     const folder = join(dir, "Profiles", page.id.toUpperCase());
@@ -142,7 +150,8 @@ const executor: Executor = {
   toggleMute: async () => {
     volumeChanges.push("mute");
     changed();
-  }
+  },
+  streamDeckGlobalSettings: async (plugin) => streamDeckGlobals[plugin]
 };
 
 let snapshot: Snapshot;
@@ -508,6 +517,105 @@ test("a Stream Deck profile made from a plugin's keeps the settings Pocket Deck 
   assert.equal(migrated.actionSettings(context("1,0")), undefined);
   await three.close();
   migrated.flush();
+});
+
+test("follows edits to a Stream Deck profile: unchanged actions carry on, edited ones take the profile's settings", TIMEOUT, async () => {
+  const FOUR = "44444444-4444-4444-8444-444444444444";
+  const PAGE = "cccccccc-0000-4000-8000-000000000001";
+  const profilesDir = join(root, "profiles-four");
+  const key = (name: string): Placed => ({ controller: "Keypad", uuid: `${UUID}.key`, settings: { name } });
+  const write = (actions: Record<string, Placed>) => writeStreamDeckProfile(FOUR, "Four+", [{ id: PAGE, actions }], "20GBD9901", profilesDir);
+  const read = () => shownProfiles(offeredProfiles(readStreamDeckProfiles(profilesDir), []), [`sd:${FOUR}`]);
+  const at = (position: string) => contextOf(`sd:${FOUR}|${PAGE}|Keypad|${position}`);
+  /** The settings the plugin was given each time the action at `position` appeared, and how often it went. */
+  const appeared = (position: string) =>
+    messages("willAppear")
+      .filter((message) => message.context === at(position))
+      .map((message) => (isObject(message.payload) ? message.payload.settings : undefined));
+  const disappeared = (position: string) => messages("willDisappear").filter((message) => message.context === at(position)).length;
+
+  write({ "0,0": key("kept"), "1,0": key("edited"), "2,0": key("swapped") });
+  const fourStore = new Store(join(root, "state-four"));
+  const four = new Deck({ profiles: read(), plugins: discoverPlugins(join(root, "plugins")), builtins: [] }, fourStore, {
+    nodePath: process.execPath,
+    executor,
+    log: (line) => {
+      lines.push(line);
+      changed();
+    }
+  });
+  await four.listen();
+  four.setActive(true);
+  await until(() => appeared("2,0").length === 1, "the actions appearing");
+  // Pressed in Pocket Deck, each key's plugin saves settings of its own there.
+  for (const index of [0, 1, 2]) {
+    four.key(index, true);
+    four.key(index, false);
+  }
+  await until(() => ["0,0", "1,0", "2,0"].every((position) => fourStore.actionSettings(at(position))), "Pocket Deck's own settings");
+
+  // Then, in the Stream Deck app, one action's settings change and another action takes the third's place.
+  write({ "0,0": key("kept"), "1,0": key("edited again"), "2,0": { controller: "Keypad", uuid: `${UUID}.toggle`, settings: { name: "toggle" } } });
+  four.reload(read());
+  await until(() => appeared("1,0").length === 2 && appeared("2,0").length === 2, "the edited actions appearing again");
+  assert.deepEqual(appeared("1,0")[1], { name: "edited again" });
+  assert.equal(disappeared("1,0"), 1);
+  // The new action gets the profile's settings, not those Pocket Deck kept for the one before it.
+  assert.deepEqual(appeared("2,0")[1], { name: "toggle" });
+  assert.equal(fourStore.actionSettings(at("1,0")), undefined);
+  assert.equal(fourStore.actionSettings(at("2,0")), undefined);
+  // The unchanged action carried on, never told it went, with Pocket Deck's settings.
+  assert.equal(appeared("0,0").length, 1);
+  assert.equal(disappeared("0,0"), 0);
+  assert.deepEqual(fourStore.actionSettings(at("0,0")), { name: "pressed" });
+  await four.close();
+  fourStore.flush();
+});
+
+test("gives a plugin the Stream Deck app's global settings, and its own while they're newer", TIMEOUT, async () => {
+  const FIVE = "55555555-5555-4555-8555-555555555555";
+  const PAGE = "dddddddd-0000-4000-8000-000000000001";
+  const profilesDir = join(root, "profiles-five");
+  const key = (name: string): Placed => ({ controller: "Keypad", uuid: `${UUID}.key`, settings: { name } });
+  writeStreamDeckProfile(FIVE, "Five+", [{ id: PAGE, actions: { "0,0": key("global-get"), "1,0": key("global-set") } }], "20GBD9901", profilesDir);
+  streamDeckGlobals[UUID] = { apiKey: "theirs" };
+  const fiveStore = new Store(join(root, "state-five"));
+  const profiles = shownProfiles(offeredProfiles(readStreamDeckProfiles(profilesDir), []), [`sd:${FIVE}`]);
+  const five = new Deck({ profiles, plugins: discoverPlugins(join(root, "plugins")), builtins: [] }, fiveStore, {
+    nodePath: process.execPath,
+    executor,
+    log: (line) => {
+      lines.push(line);
+      changed();
+    }
+  });
+  await five.listen();
+  five.setActive(true);
+  const at = contextOf(`sd:${FIVE}|${PAGE}|Keypad|1,0`);
+  await until(() => messages("willAppear").some((message) => message.context === at), "the plugin");
+  const globals = () => received("didReceiveGlobalSettings").map((payload) => payload.settings);
+  const press = (index: number) => {
+    five.key(index, true);
+    five.key(index, false);
+  };
+
+  // Nothing of its own in Pocket Deck: the Stream Deck app's (an API key entered there).
+  press(0);
+  await until(() => globals().length === 1, "the Stream Deck app's global settings");
+  assert.deepEqual(globals()[0], { apiKey: "theirs" });
+  // Saved in Pocket Deck: its own.
+  press(1);
+  await until(() => globals().length === 2, "its own global settings");
+  assert.deepEqual(globals()[1], { apiKey: "mine" });
+  // Changed in the Stream Deck app since: the Stream Deck app's again, and Pocket Deck's are dropped.
+  streamDeckGlobals[UUID] = { apiKey: "changed" };
+  press(0);
+  await until(() => globals().length === 3, "the changed global settings");
+  assert.deepEqual(globals()[2], { apiKey: "changed" });
+  assert.equal(fiveStore.globalSettings(UUID), undefined);
+  delete streamDeckGlobals[UUID];
+  await five.close();
+  fiveStore.flush();
 });
 
 test("runs an HTML plugin in the app's web view, and starts its page again when it drops", TIMEOUT, async () => {

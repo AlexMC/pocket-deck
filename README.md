@@ -28,7 +28,7 @@ While a paired Mac's panel is open, the Mac with the deck runs Pocket Deck's own
 
 ### Choosing the profiles
 
-**Profiles**, in the menu of the Mac with the deck, lists your Stream Deck+ profiles from the Stream Deck app, and under **From plugins** the Stream Deck+ profiles that installed plugins come with but that aren't in the Stream Deck app. Tick the ones to show; Pocket Deck restarts with them and runs the plugins they use, and the panel reconnects a moment later. Until you choose, it shows all your Stream Deck+ profiles. Edit a profile in the Stream Deck app and Pocket Deck picks the change up the next time it starts.
+**Profiles**, in the menu of the Mac with the deck, lists your Stream Deck+ profiles from the Stream Deck app, and under **From plugins** the Stream Deck+ profiles that installed plugins come with but that aren't in the Stream Deck app. Tick the ones to show; Pocket Deck restarts with them and runs the plugins they use, and the panel reconnects a moment later. Until you choose, it shows all your Stream Deck+ profiles. Edit a profile in the Stream Deck app and Pocket Deck shows the change half a second after the Stream Deck app saves it: keys and dials you didn't touch carry on as they were, and plugins start or stop as the profiles need them.
 
 What runs:
 
@@ -36,7 +36,9 @@ What runs:
 - **Stream Deck's built-in actions:** Website, Open, Open Application, Hotkey, Hotkey Switch, Text, Multimedia keys and dials (volume, brightness, player), Next/Previous/Go to Page, Page Indicator, Switch Profile, Multi Action with delays, and Sleep. Others (folders, soundboard, timer…) are drawn but do nothing.
 - Hotkey, Text and the media keys type into the Mac with the deck, which needs Pocket Deck in **System Settings → Privacy & Security → Accessibility**; macOS asks the first time one is used. The volume and mute keys and the volume dial don't: Pocket Deck sets the volume itself.
 
-Pocket Deck keeps its own action settings, separate from the Stream Deck app's: a key pinned in Pocket Deck stays pinned there only.
+Pocket Deck keeps its own action settings, separate from the Stream Deck app's: a key pinned in Pocket Deck stays pinned there, until you change that action in the Stream Deck app (its settings, or another action in its place). Then the Stream Deck app's settings win, and Pocket Deck's are dropped.
+
+A plugin's global settings (an API key, an account) start as those you entered in the Stream Deck app, which keeps them in your login keychain: the first time each plugin asks, macOS asks you whether Pocket Deck may read them (choose **Always Allow**). Settings a plugin then saves in Pocket Deck are its own there, until they change in the Stream Deck app.
 
 ## Use
 
@@ -65,8 +67,6 @@ The dials are flattened: each quarter of the touch strip is one dial, and under 
 
 Scrolling adds up to whole ticks, so a trackpad turns a dial steadily instead of racing; each tick is a light click on a Force Touch trackpad. Drag the panel by the empty space in its title bar, or the puck by its top edge.
 
-Pocket Deck keeps its own plugin settings, separate from the Stream Deck app's: keys you pin in the window stay in the window.
-
 **Use while Stream Deck+ is connected**, in the menu of the Mac with the deck, keeps its own panel running with the deck plugged in.
 
 When that Mac is locked, Stream Deck treats the deck as gone while Pocket Deck still sees it plugged in, so its own panel rests until you unlock; paired panels keep working.
@@ -84,7 +84,7 @@ Besides the deck, the panel has six skins: small panels that draw each key from 
 | Halo | Anywhere | A ring of eight arcs around the count of what needs you; point at an arc to name it. Drag it by its centre. |
 | Mini | Anywhere | The eight keys as labelled tiles, the status line and the dials. Drag it by its status line. |
 
-Click a key to press it, as on the deck. Where a skin shows the dials, each is a chip `‹ name ›`: click <kbd>‹</kbd> or <kbd>›</kbd> at its ends to turn it a tick (hold to keep turning), or scroll over it or drag it sideways; click its middle to press it (hold to hold). Click the deck's name, or right-click anywhere, for a menu of your profiles and the skins. "Needs you" counts keys asking for an answer, failed or done, not the keys that summarise them (Rex Deck's Inbox, Print Deck's Alerts). A key from a plugin that doesn't describe its keys shows its picture.
+Click a key to press it, as on the deck. Where a skin shows the dials, each is a chip `‹ name ›`: click <kbd>‹</kbd> or <kbd>›</kbd> at its ends to turn it a tick (hold to keep turning), or scroll over it or drag it sideways; click its middle to press it (hold to hold). Click the deck's name, or right-click anywhere, for a menu of your profiles and the skins. "Needs you" counts keys asking for an answer, failed or done, not the keys that summarise them (Rex Deck's Inbox, Print Deck's Alerts). A key from a plugin that doesn't describe its keys (see [For plugin authors](#for-plugin-authors)) shows its title (else its action's name) with its picture beside it, and in the Dock its face as on the deck, its picture with its title over it.
 
 ## How it works
 

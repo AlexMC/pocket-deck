@@ -28,9 +28,18 @@ export function chooseProfiles(ids: readonly string[], dir = stateDir()): void {
 
 export type PairedMac = { hash: string; name: string; paired: string };
 
+/**
+ * What Pocket Deck's own settings for an action were made from: the action in that place, and a fingerprint of the
+ * profile's settings for it then. Either changing in the Stream Deck app makes the profile's settings win.
+ */
+export type ActionOrigin = { action: string; base: string };
+
 type State = {
   global: Record<string, JsonObject>;
+  /** For each plugin's own global settings, a fingerprint of the Stream Deck app's when Pocket Deck's were made. */
+  globalBases: Record<string, string>;
   actions: Record<string, JsonObject>;
+  origins: Record<string, ActionOrigin>;
   profile: string | null;
   paired: PairedMac[];
 };
@@ -47,12 +56,25 @@ export class Store {
     this.state = parseState(readJson(this.path));
   }
 
-  globalSettings(plugin: string): JsonObject {
-    return this.state.global[plugin] ?? {};
+  /** Pocket Deck's own global settings for a plugin, if it has any. */
+  globalSettings(plugin: string): JsonObject | undefined {
+    return this.state.global[plugin];
   }
 
-  setGlobalSettings(plugin: string, settings: JsonObject): void {
+  /** Absent for settings kept before Pocket Deck noted what they were made from. */
+  globalBase(plugin: string): string | undefined {
+    return this.state.globalBases[plugin];
+  }
+
+  setGlobalSettings(plugin: string, settings: JsonObject, base: string): void {
     this.state.global[plugin] = settings;
+    this.state.globalBases[plugin] = base;
+    this.save();
+  }
+
+  forgetGlobalSettings(plugin: string): void {
+    delete this.state.global[plugin];
+    delete this.state.globalBases[plugin];
     this.save();
   }
 
@@ -60,8 +82,20 @@ export class Store {
     return this.state.actions[context];
   }
 
-  setActionSettings(context: string, settings: JsonObject): void {
+  /** Absent for settings kept before Pocket Deck noted where they came from. */
+  actionOrigin(context: string): ActionOrigin | undefined {
+    return this.state.origins[context];
+  }
+
+  setActionSettings(context: string, settings: JsonObject, origin: ActionOrigin): void {
     this.state.actions[context] = settings;
+    this.state.origins[context] = origin;
+    this.save();
+  }
+
+  forgetActionSettings(context: string): void {
+    delete this.state.actions[context];
+    delete this.state.origins[context];
     this.save();
   }
 
@@ -106,7 +140,17 @@ function parseState(value: unknown): State {
   const paired = Array.isArray(state.paired) ? state.paired.filter(isObject) : [];
   return {
     global: objectMap(state.global),
+    globalBases: Object.fromEntries(
+      Object.entries(isObject(state.globalBases) ? state.globalBases : {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")
+    ),
     actions: objectMap(state.actions),
+    origins: Object.fromEntries(
+      Object.entries(objectMap(state.origins)).flatMap(([context, origin]): [string, ActionOrigin][] => {
+        const action = stringField(origin, "action");
+        const base = stringField(origin, "base");
+        return action && base ? [[context, { action, base }]] : [];
+      })
+    ),
     profile: typeof state.profile === "string" ? state.profile : null,
     paired: paired.flatMap((mac) => {
       const hash = stringField(mac, "hash");

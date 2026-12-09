@@ -3,7 +3,7 @@
 // puts native glass behind its shell and lets clicks through everywhere else; this module draws the skin and
 // tells the app where the shell, its glass and its clickable parts are.
 
-import type { DialView, Glance, GlanceIcon, KeyView, Snapshot, Tone } from "../host/messages.ts";
+import type { DialView, Glance, GlanceIcon, KeyTitle, KeyView, Snapshot, Tone } from "../host/messages.ts";
 
 export type Skin = "deck" | "island" | "dock" | "rail" | "pills" | "halo" | "mini";
 export const SKINS: readonly Skin[] = ["deck", "island", "dock", "rail", "pills", "halo", "mini"];
@@ -44,7 +44,8 @@ export type SkinHost = {
 /** What the panel shows instead of the deck: resting, connecting, unreachable. `action` offers "use anyway". */
 export type Note = { text: string; action: boolean };
 
-type Shown = Glance & { picture?: string; blank?: boolean };
+/** What a key shows: its glance, or, for a key no glance describes, its `face` (and its picture, for small marks). */
+type Shown = Glance & { picture?: string; face?: KeyView; blank?: boolean };
 
 const URGENCY: readonly Tone[] = ["blocked", "error", "done", "working", "actions", "info", "idle", "off", "empty"];
 const LOUD: readonly Tone[] = ["blocked", "error", "done"];
@@ -54,11 +55,14 @@ function shownOf(key: KeyView | undefined, index: number): Shown {
   if (key?.glance) return key.glance;
   // A plugin that describes its keys left this one blank, whatever (black) picture it drew.
   if (key?.glance === null) return { tag: "", title: "", state: "", tone: "empty", glyph: "", blank: true };
-  // Without a glance, a key is what Stream Deck shows on it: its title names it (else its action), its picture
-  // stands for it.
+  // Without a glance, a key is what Stream Deck shows on it, and nothing Pocket Deck can read: its picture and its
+  // title are its content (a weather plugin draws the weather into its picture, the temperature into its title).
+  // So its picture is drawn large where there's room, its face (the picture with the title over it, as on the
+  // deck) where the key is a tile, and its title names it, with its action's name over it when that's different.
   if (key?.image || key?.title) {
     const title = key.title?.text.replace(/\s+/g, " ").trim();
-    return { tag: "", title: title || key.name || `Key ${index + 1}`, state: "", tone: "info", glyph: "", picture: key.image };
+    const name = key.name;
+    return { tag: title && name && title !== name ? name : "", title: title || name || `Key ${index + 1}`, state: "", tone: "info", glyph: "", picture: key.image, face: key };
   }
   return { tag: "", title: "", state: "", tone: "empty", glyph: "", blank: true };
 }
@@ -146,11 +150,51 @@ function mark(shown: Shown): Element {
   return el("span", "glyph", shown.glyph);
 }
 
-/** A key as a coloured tile with its mark. */
-function fillTile(tile: HTMLElement, shown: Shown): void {
+/** A key as a coloured tile with its mark; with `faces`, a key no glance describes shows its face instead. */
+function fillTile(tile: HTMLElement, shown: Shown, faces = false): void {
   toned(tile, shown);
   tile.classList.toggle("blank", shown.blank === true);
-  tile.replaceChildren(mark(shown));
+  const face = faces ? shown.face : undefined;
+  tile.classList.toggle("has-face", face !== undefined);
+  tile.replaceChildren(face ? faceOf(face) : mark(shown));
+}
+
+/** A key as Stream Deck draws it, as on the deck: its picture, and its title over it. */
+function faceOf(key: KeyView): HTMLElement {
+  const face = el("div", "face");
+  const image = el("img");
+  image.alt = "";
+  if (key.image) image.src = key.image;
+  else image.style.visibility = "hidden";
+  face.append(image);
+  drawTitle(image, key.title);
+  return face;
+}
+
+/**
+ * A key's title over its picture, as Stream Deck draws it. Sizes come in the units of its 72-point key; the
+ * stylesheet scales them to the key's size (--unit). The overlay follows the picture, so a flash appended to the
+ * key later still covers it.
+ */
+export function drawTitle(image: HTMLImageElement, title: KeyTitle | undefined): void {
+  const next = image.nextElementSibling;
+  const existing = next instanceof HTMLElement && next.classList.contains("key-title") ? next : null;
+  if (!title) {
+    existing?.remove();
+    return;
+  }
+  const overlay = existing ?? Object.assign(document.createElement("div"), { className: "key-title" });
+  if (!existing) image.after(overlay);
+  overlay.dataset.align = title.align;
+  overlay.textContent = title.text;
+  overlay.style.setProperty("--size", String(title.size));
+  overlay.style.setProperty("--outline", String(title.outline));
+  overlay.style.color = title.color;
+  overlay.style.fontWeight = title.bold ? "700" : "";
+  overlay.style.fontStyle = title.italic ? "italic" : "";
+  overlay.style.textDecoration = title.underline ? "underline" : "";
+  // Quotes and backslashes can't come through: the family is the profile's, and goes into a CSS string.
+  overlay.style.fontFamily = title.family ? `"${title.family.replace(/["\\]/g, "")}", var(--title-font)` : "";
 }
 
 function tileFor(index: number, className = "tile"): HTMLElement {
@@ -288,6 +332,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
         toned(cell, key);
         cell.classList.toggle("blank", key.blank === true);
         cell.classList.toggle("has-icon", Boolean(key.icon || key.picture));
+        // A picture is a key's content when no glance describes it: it gets the cell's height.
+        cell.classList.toggle("has-picture", Boolean(key.picture && !key.icon));
         cell.replaceChildren(el("span", "tag", key.tag), el("span", "title", key.title), el("span", "state", key.state));
         if (key.icon || key.picture) cell.append(mark(key));
       },
@@ -442,7 +488,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       envelope: { width: 0, height: 0 },
       key(index) {
         const slot = slots.find((candidate) => candidate.index === index);
-        if (slot) fillTile(slot.tile, shown(index));
+        if (slot) fillTile(slot.tile, shown(index), true);
       },
       refresh() {
         status.replaceChildren(deckName(), statusLine("line"), dialChips("chips"));

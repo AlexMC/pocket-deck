@@ -25,7 +25,7 @@ import {
   type Executor
 } from "./builtins.ts";
 import { glanceOf, parseDialGlance, parseGlance } from "./glance.ts";
-import { isObject, numberField, parseJson, stringField, type JsonObject } from "./guards.ts";
+import { canonicalJson, isObject, numberField, parseJson, stringField, type JsonObject } from "./guards.ts";
 import { drawable, findImage, imageData } from "./images.ts";
 import { isBuiltinLayout, readLayout, restyle } from "./layouts.ts";
 import {
@@ -43,7 +43,7 @@ import {
 } from "./messages.ts";
 import type { ActionInfo, Plugin } from "./plugins.ts";
 import { parseAction, type Controller, type Profile, type Slot, type StateStyle } from "./profiles.ts";
-import type { Store } from "./store.ts";
+import type { ActionOrigin, Store } from "./store.ts";
 
 export const DEVICE_ID = "pocketdeck";
 export const LINK_PREFIX = "pocketdeck://plugins/message";
@@ -122,9 +122,8 @@ export type Library = {
 };
 
 export class Deck {
-  readonly profiles: Profile[];
-  /** The plugins Pocket Deck runs: the Node, native and (with the app) HTML ones the shown profiles use. */
-  readonly hosted: Plugin[];
+  private shown: Profile[] = [];
+  private hostedPlugins: Plugin[] = [];
   private readonly instances: Instance[] = [];
   private readonly byContext = new Map<string, Instance>();
   /** Each profile's page instances, by `profile.id` then page index. */
@@ -136,6 +135,11 @@ export class Deck {
   private readonly keysDown = new Map<number, Instance>();
   private readonly dialsDown = new Map<number, Instance>();
   private readonly profilePlugins = new Map<string, Set<string>>();
+  /** Each action's plugin and manifest entry, installed or built in, by action UUID. */
+  private readonly owners = new Map<string, { plugin: Plugin; action: ActionInfo }>();
+  private readonly installed = new Map<string, Plugin>();
+  /** What Pocket Deck can't run, as logged: once each, however often the profiles are read again. */
+  private readonly cannotLogged = new Set<string>();
   private server: WebSocketServer | undefined;
   private port = 0;
   private active = false;
@@ -153,21 +157,113 @@ export class Deck {
   constructor(library: Library, store: Store, options: Options) {
     this.store = store;
     this.options = options;
-    this.profiles = library.profiles;
-    const owners = new Map<string, { plugin: Plugin; action: ActionInfo }>();
     for (const plugin of [...library.builtins, ...library.plugins]) {
-      for (const action of plugin.actions.values()) owners.set(action.uuid, { plugin, action });
+      for (const action of plugin.actions.values()) this.owners.set(action.uuid, { plugin, action });
     }
-    const installed = new Map(library.plugins.map((plugin) => [plugin.uuid, plugin]));
+    for (const plugin of library.plugins) this.installed.set(plugin.uuid, plugin);
+    this.arrange(library.profiles, new Map());
+    this.current = this.shown.find((profile) => profile.id === store.profile) ?? this.shown[0] ?? null;
+    // Known from the start, so a deep link that launched the app waits for its plugin.
+    for (const plugin of this.hostedPlugins) this.running.set(plugin.uuid, { plugin, runtimeId: "", stopping: true, pending: [] });
+  }
+
+  /** The profiles shown, in tab order. */
+  get profiles(): readonly Profile[] {
+    return this.shown;
+  }
+
+  /** The plugins Pocket Deck runs: the Node, native and (with the app) HTML ones the shown profiles use. */
+  get hosted(): readonly Plugin[] {
+    return this.hostedPlugins;
+  }
+
+  /**
+   * Shows `profiles` as they are now, after the user edited them in the Stream Deck app. An action left as it was
+   * carries on untouched; an edited, added or removed one disappears and appears for its plugin, as on the deck;
+   * plugins no shown profile uses any more stop, and newly used ones start.
+   */
+  reload(profiles: Profile[]): void {
+    const viewBefore = new Set(this.onView());
+    const before = new Map(this.instances.filter((instance) => !instance.parent).map((instance) => [instance.context, instance]));
+    const hostedBefore = new Set(this.hostedPlugins);
+    this.arrange(profiles, before);
+    const byId = (profile: Profile | null) => (profile ? profiles.find((candidate) => candidate.id === profile.id) : undefined);
+    this.current = byId(this.current) ?? profiles[0] ?? null;
+    this.previous = byId(this.previous) ?? null;
+    const viewNow = new Set(this.onView());
+    if (this.active) {
+      for (const instance of viewBefore) if (!viewNow.has(instance) && instance.runs) this.sendAction(instance, "willDisappear", this.payload(instance));
+      for (const instance of viewNow) if (!viewBefore.has(instance) && instance.runs) this.sendAction(instance, "willAppear", this.payload(instance));
+    }
+    for (const plugin of this.hostedPlugins) {
+      if (hostedBefore.has(plugin)) continue;
+      if (!this.running.has(plugin.uuid)) this.running.set(plugin.uuid, { plugin, runtimeId: "", stopping: true, pending: [] });
+      if (this.active) this.launch(plugin);
+    }
+    for (const plugin of hostedBefore) if (!this.hostedPlugins.includes(plugin)) void this.halt(plugin.uuid);
+    this.options.log(`Profiles changed: showing ${profiles.map((profile) => profile.name).join(", ") || "no profiles"}`);
+    this.readVolumes();
+    this.emitSnapshot();
+  }
+
+  /**
+   * Places every action of `profiles`, replacing what was placed before. An action placed before exactly as it is
+   * now keeps its instance, with what its plugin drew, its state and its settings; `before` has them by context.
+   */
+  private arrange(profiles: Profile[], before: Map<string, Instance>): void {
+    this.shown = profiles;
+    this.instances.length = 0;
+    this.byContext.clear();
+    this.pageInstances.clear();
+    this.profilePlugins.clear();
     const used = new Set<Plugin>();
     const cannot = new Map<string, { reason: string; names: Set<string> }>();
 
+    const register = (instance: Instance): void => {
+      const { slot, plugin, action } = instance;
+      this.instances.push(instance);
+      this.byContext.set(instance.context, instance);
+      if (instance.runs && plugin) used.add(plugin);
+      else if (!instance.builtin && slot.action !== DELAY) {
+        const why = isBuiltin(slot.action)
+          ? { id: slot.action, reason: "Pocket Deck doesn't do this built-in action" }
+          : !plugin
+            ? { id: slot.plugin ?? slot.action, reason: "its plugin isn't installed" }
+            : plugin.kind === "html"
+              ? { id: plugin.uuid, reason: `${plugin.name} is an HTML plugin, which needs the Pocket Deck app to run` }
+              : !action
+                ? { id: plugin.uuid, reason: `${plugin.name}'s manifest doesn't list it` }
+                : { id: plugin.uuid, reason: `${plugin.name} has no code Pocket Deck can run` };
+        const entry = cannot.get(why.id) ?? { reason: why.reason, names: new Set<string>() };
+        entry.names.add((action?.name ?? slot.name ?? slot.action).trim());
+        cannot.set(why.id, entry);
+      }
+      if (plugin) {
+        const set = this.profilePlugins.get(instance.profile.id) ?? new Set<string>();
+        set.add(plugin.uuid);
+        this.profilePlugins.set(instance.profile.id, set);
+      }
+    };
+    // An unchanged action, with its multi action steps: the same instance, in the profile as now read.
+    const keep = (instance: Instance, profile: Profile, page: number): void => {
+      instance.profile = profile;
+      instance.page = page;
+      register(instance);
+      for (const step of [...instance.routine, ...instance.routineAlt]) keep(step, profile, page);
+    };
+
     const place = (profile: Profile, page: number, slot: Slot, key: string, parent?: Instance): Instance => {
-      const owner = owners.get(slot.action);
-      const plugin = owner?.plugin ?? (slot.plugin ? installed.get(slot.plugin) : undefined);
-      const builtin = isBuiltin(slot.action);
-      const runs = !builtin && owner !== undefined && (plugin?.kind === "node" || plugin?.kind === "native" || (plugin?.kind === "html" && options.web !== undefined));
       const context = contextOf(key);
+      const old = parent ? undefined : before.get(context);
+      if (old && canonicalJson(old.slot) === canonicalJson(slot)) {
+        keep(old, profile, page);
+        return old;
+      }
+      const owner = this.owners.get(slot.action);
+      const plugin = owner?.plugin ?? (slot.plugin ? this.installed.get(slot.plugin) : undefined);
+      const builtin = isBuiltin(slot.action);
+      const runs =
+        !builtin && owner !== undefined && (plugin?.kind === "node" || plugin?.kind === "native" || (plugin?.kind === "html" && this.options.web !== undefined));
       const instance: Instance = {
         context,
         profile,
@@ -189,28 +285,7 @@ export class Deck {
         routine: [],
         routineAlt: []
       };
-      this.instances.push(instance);
-      this.byContext.set(context, instance);
-      if (runs && plugin) used.add(plugin);
-      else if (!instance.builtin && slot.action !== DELAY) {
-        const why = builtin
-          ? { id: slot.action, reason: "Pocket Deck doesn't do this built-in action" }
-          : !plugin
-            ? { id: slot.plugin ?? slot.action, reason: "its plugin isn't installed" }
-            : plugin.kind === "html"
-              ? { id: plugin.uuid, reason: `${plugin.name} is an HTML plugin, which needs the Pocket Deck app to run` }
-              : !owner
-                ? { id: plugin.uuid, reason: `${plugin.name}'s manifest doesn't list it` }
-                : { id: plugin.uuid, reason: `${plugin.name} has no code Pocket Deck can run` };
-        const entry = cannot.get(why.id) ?? { reason: why.reason, names: new Set<string>() };
-        entry.names.add((owner?.action.name ?? slot.name ?? slot.action).trim());
-        cannot.set(why.id, entry);
-      }
-      if (plugin) {
-        const set = this.profilePlugins.get(profile.id) ?? new Set<string>();
-        set.add(plugin.uuid);
-        this.profilePlugins.set(profile.id, set);
-      }
+      register(instance);
       if (slot.action === ROUTINE || slot.action === ROUTINE_SWITCH) {
         for (const [field, list] of [["Routine", instance.routine], ["RoutineAlt", instance.routineAlt]] as const) {
           const steps = slot.settings[field];
@@ -224,39 +299,81 @@ export class Deck {
       return instance;
     };
 
-    for (const profile of this.profiles) {
+    for (const profile of profiles) {
       this.pageInstances.set(
         profile.id,
         profile.pages.map((page, pageIndex) =>
           page.slots.map((slot) => place(profile, pageIndex, slot, `${profile.id}|${page.id}|${slot.controller}|${slot.column},${slot.row}`))
         )
       );
-      this.pages.set(profile.id, profile.current);
+      // A page that's gone shows the profile's last.
+      const page = this.pages.get(profile.id) ?? profile.current;
+      this.pages.set(profile.id, Math.max(0, Math.min(page, profile.pages.length - 1)));
     }
-    for (const [id, { reason, names }] of cannot) options.log(`Can't run ${[...names].join(", ")} (${id}): ${reason}`);
-    this.hosted = [...used].sort((a, b) => a.name.localeCompare(b.name));
-    this.current = this.profiles.find((profile) => profile.id === store.profile) ?? this.profiles[0] ?? null;
-    // Known from the start, so a deep link that launched the app waits for its plugin.
-    for (const plugin of this.hosted) this.running.set(plugin.uuid, { plugin, runtimeId: "", stopping: true, pending: [] });
+    for (const [id, { reason, names }] of cannot) {
+      const line = `Can't run ${[...names].join(", ")} (${id}): ${reason}`;
+      if (this.cannotLogged.has(line)) continue;
+      this.cannotLogged.add(line);
+      this.options.log(line);
+    }
+    this.hostedPlugins = [...used].sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /**
-   * Pocket Deck's own settings for an action, else the profile's. A Stream Deck profile made from a plugin's
-   * inherits, on the page that plugin profile had, the settings Pocket Deck v4 kept for that profile's actions.
+   * Pocket Deck's own settings for an action, while they are newer than the profile's: once the action changes in
+   * the Stream Deck app (its settings there are no longer those Pocket Deck's were made from, or another action
+   * sits in its place), the profile's win and Pocket Deck's are dropped. Settings kept before Pocket Deck noted
+   * where they came from are taken as made from the profile as it is now. A Stream Deck profile made from a
+   * plugin's inherits, on the page that plugin profile had, the settings Pocket Deck v4 kept for that profile's
+   * actions.
    */
   private settingsFor(profile: Profile, page: number, slot: Slot, context: string): JsonObject {
+    const origin = originOf(slot);
     const own = this.store.actionSettings(context);
-    if (own) return own;
+    if (own) {
+      const from = this.store.actionOrigin(context);
+      if (!from) this.store.setActionSettings(context, own, origin);
+      else if (from.action !== origin.action || from.base !== origin.base) {
+        this.store.forgetActionSettings(context);
+        return slot.settings;
+      }
+      return own;
+    }
     const legacy = profile.legacy;
     const position = `${slot.controller}|${slot.column},${slot.row}`;
     if (legacy && page === 0 && legacy.actions.get(position) === slot.action) {
       const old = this.store.actionSettings(contextOf(`${legacy.plugin}/${legacy.entry}|${position}`));
       if (old) {
-        this.store.setActionSettings(context, old);
+        this.store.setActionSettings(context, old, origin);
         return old;
       }
     }
     return slot.settings;
+  }
+
+  /**
+   * A plugin's global settings: Pocket Deck's own while they're newer than the Stream Deck app's (where an API key
+   * entered in the Stream Deck app lives), else the Stream Deck app's. Once the Stream Deck app's change, they win
+   * and Pocket Deck's are dropped, as for an action's settings. Pocket Deck's kept before it noted what they were
+   * made from are taken as made from the Stream Deck app's as they are now.
+   */
+  private async globalSettingsFor(plugin: string): Promise<JsonObject> {
+    const theirs = await this.options.executor.streamDeckGlobalSettings(plugin);
+    const own = this.store.globalSettings(plugin);
+    if (!own) return theirs ?? {};
+    const base = this.store.globalBase(plugin);
+    const now = fingerprint(theirs ?? null);
+    if (base === undefined) this.store.setGlobalSettings(plugin, own, now);
+    else if (base !== now) {
+      this.store.forgetGlobalSettings(plugin);
+      return theirs ?? {};
+    }
+    return own;
+  }
+
+  private async globalSettingsSent(plugin: string, settings: JsonObject): Promise<void> {
+    const theirs = await this.options.executor.streamDeckGlobalSettings(plugin);
+    this.store.setGlobalSettings(plugin, settings, fingerprint(theirs ?? null));
   }
 
   /** Opens the WebSocket the plugins connect to. */
@@ -598,7 +715,7 @@ export class Deck {
       case "setSettings":
         if (!instance || !payload) return;
         instance.settings = payload;
-        this.store.setActionSettings(instance.context, payload);
+        this.store.setActionSettings(instance.context, payload, originOf(instance.slot));
         return;
       case "getSettings":
         if (instance) this.sendAction(instance, "didReceiveSettings", this.payload(instance), id);
@@ -607,10 +724,12 @@ export class Deck {
         if (instance) this.sendAction(instance, "didReceiveResources", this.payload(instance), id);
         return;
       case "setGlobalSettings":
-        if (payload) this.store.setGlobalSettings(run.plugin.uuid, payload);
+        if (payload) void this.globalSettingsSent(run.plugin.uuid, payload);
         return;
       case "getGlobalSettings":
-        this.send(run, { event: "didReceiveGlobalSettings", payload: { settings: this.store.globalSettings(run.plugin.uuid) }, ...(id ? { id } : {}) });
+        void this.globalSettingsFor(run.plugin.uuid).then((settings) =>
+          this.send(run, { event: "didReceiveGlobalSettings", payload: { settings }, ...(id ? { id } : {}) })
+        );
         return;
       case "getSecrets":
         this.send(run, { event: "didReceiveSecrets", payload: { secrets: {} } });
@@ -962,6 +1081,16 @@ export class Deck {
 /** An action's context: the first 32 hex digits of the SHA-256 of where it is placed. */
 export function contextOf(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
+}
+
+/** What Pocket Deck's own settings for an action placed as `slot` are made from: the action, and its settings there. */
+function originOf(slot: Slot): ActionOrigin {
+  return { action: slot.action, base: fingerprint(slot.settings) };
+}
+
+/** A short fingerprint of some settings, whatever order their writer put their keys in. */
+function fingerprint(settings: unknown): string {
+  return createHash("sha256").update(canonicalJson(settings)).digest("hex").slice(0, 16);
 }
 
 /** How many states an action has: the profile's, the manifest's, and a multi action switch's two. */

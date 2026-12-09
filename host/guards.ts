@@ -26,3 +26,10 @@ export function parseJson(text: string): unknown {
     return undefined;
   }
 }
+
+/** JSON with every object's keys sorted: the same text for the same content, however its writer ordered it. */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, field: unknown) =>
+    isObject(field) ? Object.fromEntries(Object.keys(field).sort().map((key) => [key, field[key]])) : field
+  );
+}

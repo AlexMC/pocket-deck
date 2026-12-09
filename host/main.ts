@@ -6,11 +6,12 @@
 
 import { AttentionBoard, boardItems, readSources } from "deck-attention";
 import { execFile } from "node:child_process";
+import { watch } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Deck } from "./deck.ts";
-import { isObject, objectField, parseJson, stringField } from "./guards.ts";
+import { canonicalJson, isObject, objectField, parseJson, stringField } from "./guards.ts";
 import { Pairing } from "./pairing.ts";
 import { macExecutor } from "./builtins.ts";
 import { BUILTINS_DIR, discoverPlugins, PLUGINS_DIR } from "./plugins.ts";
@@ -22,6 +23,8 @@ import { chooseProfiles, chosenProfiles, Store } from "./store.ts";
 const HANDOVER_MS = 2000;
 /** Plugins keep running this long after the last paired Mac's panel leaves, so a network blip doesn't restart them. */
 const LINGER_MS = 60_000;
+/** The Stream Deck app saves a profile as several files: read them again once it has finished. */
+const PROFILES_SETTLE_MS = 500;
 const TAILSCALE_CLIS = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"];
 
 const log = (line: string) => process.stderr.write(`${new Date().toISOString()} ${line}\n`);
@@ -29,11 +32,10 @@ const say = (message: object) => process.stdout.write(`${JSON.stringify(message)
 
 const store = new Store();
 const plugins = discoverPlugins(process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR);
+const profilesDir = process.env.POCKET_DECK_PROFILES_DIR ?? PROFILES_DIR;
 /** The profiles offered: the user's own, and those plugins ship that the user has no copy of. */
-const offered = offeredProfiles(
-  readStreamDeckProfiles(process.env.POCKET_DECK_PROFILES_DIR ?? PROFILES_DIR),
-  plugins.flatMap((plugin) => plugin.profiles)
-);
+const offerProfiles = () => offeredProfiles(readStreamDeckProfiles(profilesDir), plugins.flatMap((plugin) => plugin.profiles));
+const offered = offerProfiles();
 const shown = shownProfiles(offered, chosenProfiles());
 const deck = new Deck({ profiles: shown, plugins, builtins: discoverPlugins(process.env.POCKET_DECK_BUILTINS_DIR ?? BUILTINS_DIR) }, store, {
   nodePath: process.execPath,
@@ -61,6 +63,33 @@ const server = new PanelServer({
 await server.start();
 say({ type: "ready", socket: `ws://127.0.0.1:${server.port}/ui`, port: server.port });
 say({ type: "profiles", profiles: profileChoices(offered, shown) });
+
+// ---- Profiles edited in the Stream Deck app: shown as they are now, a moment after it saves them
+
+let profilesRead = canonicalJson(shown);
+let profilesSettle: NodeJS.Timeout | undefined;
+function readProfilesAgain(): void {
+  try {
+    const offeredNow = offerProfiles();
+    const shownNow = shownProfiles(offeredNow, chosenProfiles());
+    const read = canonicalJson(shownNow);
+    if (read === profilesRead) return;
+    profilesRead = read;
+    deck.reload(shownNow);
+    say({ type: "profiles", profiles: profileChoices(offeredNow, shownNow) });
+  } catch (error) {
+    // Most likely caught mid-save: the next change reads them again.
+    log(`Couldn't read the changed profiles: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+try {
+  watch(profilesDir, { recursive: true }, () => {
+    clearTimeout(profilesSettle);
+    profilesSettle = setTimeout(readProfilesAgain, PROFILES_SETTLE_MS);
+  }).on("error", (error) => log(`Stopped watching the profiles for changes: ${error.message}`));
+} catch (error) {
+  log(`Can't watch ${profilesDir} for profile changes: ${error instanceof Error ? error.message : String(error)}`);
+}
 
 // ---- When the plugins run
 

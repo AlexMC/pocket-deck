@@ -2,8 +2,8 @@
 // It connects to the station's host: on this Mac, or over Tailscale on the Mac with the Stream Deck.
 
 import { isObject, stringField } from "../host/guards.ts";
-import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialFeedback, type DialView, type HostMessage, type KeyTitle, type LayoutItem, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
-import { canRotate, createSkins, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
+import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialFeedback, type DialView, type HostMessage, type LayoutItem, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
+import { canRotate, createSkins, drawTitle, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
 
 declare global {
   interface Window {
@@ -406,33 +406,8 @@ function renderKey(index: number): void {
   const { image } = keys[index];
   if (image.getAttribute("src") !== source) image.src = source;
   image.style.visibility = source ? "visible" : "hidden";
-  renderTitle(image, key?.title);
-}
-
-/**
- * A key's title over its picture, as Stream Deck draws it. Sizes come in the units of its 72-point key; the
- * stylesheet scales them to the key's size (--unit), and the panel's transform scales everything with the zoom.
- * The overlay follows the picture, so a flash appended to the key later still covers it.
- */
-function renderTitle(image: HTMLImageElement, title: KeyTitle | undefined): void {
-  const next = image.nextElementSibling;
-  const existing = next instanceof HTMLElement && next.classList.contains("key-title") ? next : null;
-  if (!title) {
-    existing?.remove();
-    return;
-  }
-  const overlay = existing ?? Object.assign(document.createElement("div"), { className: "key-title" });
-  if (!existing) image.after(overlay);
-  overlay.dataset.align = title.align;
-  overlay.textContent = title.text;
-  overlay.style.setProperty("--size", String(title.size));
-  overlay.style.setProperty("--outline", String(title.outline));
-  overlay.style.color = title.color;
-  overlay.style.fontWeight = title.bold ? "700" : "";
-  overlay.style.fontStyle = title.italic ? "italic" : "";
-  overlay.style.textDecoration = title.underline ? "underline" : "";
-  // Quotes and backslashes can't come through: the family is the profile's, and goes into a CSS string.
-  overlay.style.fontFamily = title.family ? `"${title.family.replace(/["\\]/g, "")}", var(--title-font)` : "";
+  // The panel's transform scales the title with the zoom, like the rest of the key.
+  drawTitle(image, key?.title);
 }
 
 function renderDial(index: number): void {
@@ -550,7 +525,7 @@ function renderPuck(): void {
   const key = snapshot?.keys[puckIndex()];
   const source = key?.image ?? "";
   if (puckImage.getAttribute("src") !== source) puckImage.src = source;
-  renderTitle(puckImage, key?.title);
+  drawTitle(puckImage, key?.title);
 }
 
 /** A dial's name on its control: what turning it does, else what pressing it does. */

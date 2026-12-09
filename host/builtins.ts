@@ -3,7 +3,7 @@
 // (keystrokes, media keys, sleep) goes to the app as a `system` command.
 
 import { execFile } from "node:child_process";
-import { numberField, stringField, isObject, type JsonObject } from "./guards.ts";
+import { isObject, numberField, parseJson, stringField, type JsonObject } from "./guards.ts";
 import type { Trigger } from "./messages.ts";
 import type { Controller } from "./profiles.ts";
 
@@ -47,6 +47,8 @@ export type Executor = {
   /** Changes the output volume by `by` points and unmutes it, as the volume keys do. */
   changeVolume: (by: number) => Promise<void>;
   toggleMute: () => Promise<void>;
+  /** The global settings the Stream Deck app keeps for a plugin, or undefined when it keeps none (or can't be read). */
+  streamDeckGlobalSettings: (plugin: string) => Promise<JsonObject | undefined>;
 };
 
 /** What a built-in action does in the deck itself. */
@@ -295,6 +297,41 @@ export function macExecutor(system: (command: SystemCommand) => void, log: (line
     },
     toggleMute: async () => {
       await script("set volume output muted (not (output muted of (get volume settings)))");
+    },
+    streamDeckGlobalSettings: (plugin) => {
+      const kept = globals.get(plugin);
+      if (kept && Date.now() - kept.at < KEYCHAIN_KEEP_MS) return kept.read;
+      const read = readKeychainSettings(plugin, log);
+      globals.set(plugin, { at: Date.now(), read });
+      return read;
     }
   };
+}
+
+/** What the keychain said, kept a while: a plugin asking for its settings again and again doesn't ask the user again. */
+const globals = new Map<string, { at: number; read: Promise<JsonObject | undefined> }>();
+const KEYCHAIN_KEEP_MS = 60_000;
+/** `security`'s exit status when there's no such item: the Stream Deck app keeps no global settings for that plugin. */
+const NOT_IN_KEYCHAIN = 44;
+
+/**
+ * The Stream Deck app keeps each plugin's global settings (API keys, accounts) in the login keychain, as the item
+ * of service `com.elgato.StreamDeck.<plugin>` and account `<plugin>`. It's the Stream Deck app's item, so macOS
+ * asks the user the first time Pocket Deck reads it; "Always Allow" ends the asking. `security` prints an item it
+ * takes for binary as hex.
+ */
+function readKeychainSettings(plugin: string, log: (line: string) => void): Promise<JsonObject | undefined> {
+  return new Promise((resolve) => {
+    // The user may take a while to answer macOS's question.
+    execFile("security", ["find-generic-password", "-s", `com.elgato.StreamDeck.${plugin}`, "-a", plugin, "-w"], { timeout: 120_000 }, (error, stdout) => {
+      if (error) {
+        if (error.code !== NOT_IN_KEYCHAIN) log(`Couldn't read the Stream Deck app's settings for ${plugin} from the keychain (${error.code ?? error.message})`);
+        resolve(undefined);
+        return;
+      }
+      const text = stdout.trim();
+      const json = parseJson(text) ?? (/^([0-9a-f]{2})+$/i.test(text) ? parseJson(Buffer.from(text, "hex").toString("utf8")) : undefined);
+      resolve(isObject(json) ? json : undefined);
+    });
+  });
 }

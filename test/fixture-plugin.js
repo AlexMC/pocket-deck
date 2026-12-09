@@ -36,6 +36,12 @@ socket.on("message", (data) => {
     send({ event: "setTriggerDescription", context, payload: { rotate: "Spin" } });
     glance({ line: "Spinning" });
   }
+  // Its global settings: a "global-set" key saves its own first; both then ask for them.
+  if (event === "keyDown" && action.endsWith(".key") && String(payload.settings.name).startsWith("global")) {
+    if (payload.settings.name === "global-set") send({ event: "setGlobalSettings", context: arg("-pluginUUID"), payload: { apiKey: "mine" } });
+    send({ event: "getGlobalSettings", context: arg("-pluginUUID") });
+    return;
+  }
   if (event === "keyDown" && action.endsWith(".key")) {
     send({ event: "setSettings", context, payload: { name: "pressed" } });
     send({ event: "switchToProfile", context: "plugin", device: message.device, payload: { profile: "profiles/Two" } });

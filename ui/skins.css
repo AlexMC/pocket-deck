@@ -41,6 +41,16 @@
 .skins .tile .icon { width: 84%; height: 84%; }
 .skins .tile.blank { opacity: .35; }
 
+/*
+ * A key no glance describes, where a skin shows keys as tiles (the Dock): its face as on the deck (its picture, its
+ * title over it), a square as tall as the tile. Its title scales with it as the deck's does with a key: --unit is a
+ * 72nd of the face's height.
+ */
+.skins .face { position: absolute; top: 0; left: 50%; height: 100%; aspect-ratio: 1; transform: translateX(-50%); overflow: hidden; background: #000; container-type: size; }
+.skins .face img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.skins .face .key-title { --unit: calc(100cqh / 72); }
+.skins .tile.has-face { background: #000; }
+
 /* The deck's name (click: the next deck), the status line, the dials as chips (scroll: turn, click: press). */
 .skins .deckname { all: unset; cursor: pointer; font: 700 10px ui-monospace, "SF Mono", monospace; letter-spacing: .08em; color: #a6adc8; white-space: nowrap; }
 .skins .deckname:hover { color: #cdd6f4; }
@@ -95,6 +105,9 @@
 .skins[data-skin="island"] .cell { height: 68px; padding: 7px 8px; }
 .skins[data-skin="island"] .cell .icon, .skins[data-skin="island"] .cell .picture { position: absolute; right: 6px; top: 7px; width: 28px; height: 28px; color: var(--c); border-radius: 6px; }
 .skins[data-skin="island"] .cell.has-icon .tag, .skins[data-skin="island"] .cell.has-icon .title { padding-right: 28px; }
+/* A picture that is its key's content (no glance describes the key) is drawn larger, leaving the name its room. */
+.skins[data-skin="island"] .cell.has-picture .picture { width: 30px; height: 30px; border-radius: 7px; }
+.skins[data-skin="island"] .cell.has-picture .tag, .skins[data-skin="island"] .cell.has-picture .title { padding-right: 32px; }
 .skins[data-skin="island"] .foot { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; margin: 0 12px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .1); }
 .skins[data-skin="island"] .foot .chips { grid-column: 1 / -1; }
 
@@ -195,6 +208,7 @@
 .skins[data-skin="mini"] .cell .title { font-size: 10px; }
 .skins[data-skin="mini"] .big { font: 800 15px/1 ui-monospace, "SF Mono", monospace; color: var(--c); }
 .skins[data-skin="mini"] .big .icon, .skins[data-skin="mini"] .big .picture { width: 26px; height: 26px; border-radius: 5px; }
+.skins[data-skin="mini"] .big .picture { width: 30px; height: 30px; }
 .skins[data-skin="mini"] .foot { display: grid; gap: 6px; padding: 0 2px; }
 .skins[data-skin="mini"] .foot .top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .skins[data-skin="mini"] .foot .status { flex: 1; cursor: grab; }
