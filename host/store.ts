@@ -1,23 +1,28 @@
 // Pocket Deck keeps its own settings, separate from the Stream Deck app's: each action's settings, each
 // plugin's global settings, the profile on show, and the Macs paired with this station. Written atomically,
-// a moment after a change. (Each panel keeps its own size, on its own Mac.)
+// a moment after a change. (Each panel keeps its own size, on its own Mac.) The plugins to host are chosen in
+// the app's menu and kept in config.json.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isObject, parseJson, stringField, type JsonObject } from "./guards.ts";
 
-export const DEFAULT_PLUGINS = ["me.alexcarvalho.rexdeck", "me.alexcarvalho.printdeck"];
-
 export function stateDir(): string {
   return process.env.POCKET_DECK_STATE_DIR ?? join(homedir(), "Library/Application Support/Pocket Deck");
 }
 
-/** `config.json` may list the plugin UUIDs to host; by default, Rex Deck and Print Deck. */
-export function configuredPlugins(dir = stateDir()): string[] {
+/** The plugin UUIDs chosen to host (`config.json` `plugins`); null until a choice is made, which means every one it can run. */
+export function chosenPlugins(dir = stateDir()): string[] | null {
   const config = readJson(join(dir, "config.json"));
   const plugins = isObject(config) ? config.plugins : undefined;
-  return Array.isArray(plugins) && plugins.every((plugin) => typeof plugin === "string") ? plugins : DEFAULT_PLUGINS;
+  return Array.isArray(plugins) && plugins.every((plugin) => typeof plugin === "string") ? plugins : null;
+}
+
+/** Saves the plugins to host, keeping anything else in `config.json`. */
+export function choosePlugins(uuids: readonly string[], dir = stateDir()): void {
+  const config = readJson(join(dir, "config.json"));
+  writeAtomically(dir, "config.json", { ...(isObject(config) ? config : {}), plugins: [...new Set(uuids)].sort() });
 }
 
 export type PairedMac = { hash: string; name: string; paired: string };
@@ -86,10 +91,7 @@ export class Store {
   flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    mkdirSync(this.dir, { recursive: true });
-    const temporary = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(this.state, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, this.path);
+    writeAtomically(this.dir, "state.json", this.state);
   }
 
   private save(): void {
@@ -124,4 +126,13 @@ function readJson(path: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** Pretty JSON, readable only by this user, replacing the file in one step. */
+function writeAtomically(dir: string, name: string, value: unknown): void {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, name);
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temporary, path);
 }

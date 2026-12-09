@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 import { Deck } from "./deck.ts";
 import { isObject, objectField, parseJson, stringField } from "./guards.ts";
 import { Pairing } from "./pairing.ts";
-import { loadPlugins, PLUGINS_DIR } from "./plugins.ts";
+import { discoverPlugins, PLUGINS_DIR } from "./plugins.ts";
 import { DEFAULT_PORT, PanelServer, tailscaleAddresses } from "./server.ts";
-import { configuredPlugins, Store } from "./store.ts";
+import { choosePlugins, chosenPlugins, Store } from "./store.ts";
 
 /** After the deck is unplugged, Stream Deck's own plugin copies step off the bus; ours take over after this. */
 const HANDOVER_MS = 2000;
@@ -25,8 +25,11 @@ const log = (line: string) => process.stderr.write(`${new Date().toISOString()} 
 const say = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 const store = new Store();
-const plugins = loadPlugins(configuredPlugins(), process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR);
-log(`Hosting ${plugins.map((plugin) => plugin.name).join(", ") || "no plugins"}`);
+/** Every installed plugin it can run; it hosts the ones chosen in the menu, or all of them before any choice. */
+const available = discoverPlugins(process.env.POCKET_DECK_PLUGINS_DIR ?? PLUGINS_DIR);
+const chosen = chosenPlugins();
+const plugins = available.filter((plugin) => chosen === null || chosen.includes(plugin.uuid));
+log(`Hosting ${plugins.map((plugin) => plugin.name).join(", ") || "no plugins"} (can run: ${available.map((plugin) => plugin.name).join(", ") || "none"})`);
 const deck = new Deck(plugins, store, { nodePath: process.execPath, log });
 await deck.listen();
 const pairing = new Pairing(store);
@@ -42,6 +45,7 @@ const server = new PanelServer({
 });
 await server.start();
 say({ type: "ready", socket: `ws://127.0.0.1:${server.port}/ui`, port: server.port });
+say({ type: "plugins", plugins: available.map((plugin) => ({ uuid: plugin.uuid, name: plugin.name, hosted: plugins.includes(plugin) })) });
 
 // ---- When the plugins run
 
@@ -162,6 +166,14 @@ createInterface({ input: process.stdin })
         server.revokeRemote();
         log("Forgot every paired Mac");
         return;
+      case "plugins": {
+        // A new choice: saved, then the host stops and the app starts it again with those plugins.
+        const uuids = Array.isArray(message.uuids) ? message.uuids.filter((uuid): uuid is string => typeof uuid === "string") : undefined;
+        if (!uuids) return;
+        choosePlugins(uuids);
+        void shutdown(`hosting ${uuids.length} plugin${uuids.length === 1 ? "" : "s"} from now on`);
+        return;
+      }
     }
   })
   // The app is gone (quit, crash or kill): don't outlive it.

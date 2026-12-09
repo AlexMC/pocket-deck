@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
     private var activeRole: Role?
     /// The setup window opened once for the current token after the station rejected it.
     private var rejectionHandled = false
+    /// The installed plugins the station's host can run, as it last reported them.
+    private(set) var plugins: [HostablePlugin] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A dead host's stdin pipe must not kill the app.
@@ -164,6 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
             pairing.show(message)
         case "paired":
             pairing.paired(name: message["name"] as? String ?? "")
+        case "plugins":
+            plugins = (message["plugins"] as? [[String: Any]] ?? []).compactMap(HostablePlugin.init)
         default:
             break
         }
@@ -196,6 +200,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
 
     func setSkin(_ skin: Skin) {
         panel.requestSkin(skin)
+    }
+
+    /// Hosts `uuid` or stops hosting it: the host saves the choice and restarts with it, and the panel reconnects.
+    func setPlugin(_ uuid: String, hosted: Bool) {
+        var chosen = plugins.filter(\.hosted).map(\.uuid).filter { $0 != uuid }
+        if hosted { chosen.append(uuid) }
+        guard host.send(["type": "plugins", "uuids": chosen]) else {
+            showHostDownAlert("Can't change the plugins right now")
+            return
+        }
+        Log.write("\(hosted ? "hosting" : "no longer hosting") \(uuid)")
+        plugins = plugins.map { plugin in
+            var plugin = plugin
+            plugin.hosted = chosen.contains(plugin.uuid)
+            return plugin
+        }
     }
 
     func retryHost() {

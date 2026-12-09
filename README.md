@@ -2,7 +2,7 @@
 
 Your Stream Deck+ in a floating Mac window, for when the deck isn't with you.
 
-Pocket Deck shows a Stream Deck+'s keys, touch strip and dials in a panel that floats above every window and app, on every Space, without taking focus from the app you're working in. It's made for [Rex Deck](https://github.com/AlexMC/rex-deck) and [Print Deck](https://github.com/AlexMC/print-deck), and works with any Node plugin that ships a Stream Deck+ profile.
+Pocket Deck shows a Stream Deck+'s keys, touch strip and dials in a panel that floats above every window and app, on every Space, without taking focus from the app you're working in. It hosts the Stream Deck plugins you choose: any installed plugin that runs on Node and comes with a Stream Deck+ profile, such as [Rex Deck](https://github.com/AlexMC/rex-deck) and [Print Deck](https://github.com/AlexMC/print-deck).
 
 Install it on the Mac with the Stream Deck and on any other Mac you carry. The Mac with the deck runs the plugins; the others show its panel over [Tailscale](https://tailscale.com), from wherever you are.
 
@@ -13,7 +13,7 @@ Download the DMG from the [releases](https://github.com/AlexMC/pocket-deck/relea
 On first launch, choose what this Mac is:
 
 - **This Mac has the Stream Deck.** Pocket Deck runs your plugins here, with the Node that comes with the Stream Deck app. Its own panel rests while the deck is plugged in, so your plugins don't run twice; unplug the deck and, two seconds later, the panel comes alive.
-- **Connect to my Stream Deck Mac.** This Mac shows the panel of the Mac with the deck. Nothing else is needed here: no plugins, no Stream Deck app, no Node. Rex Deck controls the agents on your Stream Deck Mac and Print Deck reaches your printers from there, so both work wherever you are.
+- **Connect to my Stream Deck Mac.** This Mac shows the panel of the Mac with the deck. Nothing else is needed here: no plugins, no Stream Deck app, no Node. The plugins run on your Stream Deck Mac and reach what they control from there, so they work wherever you are.
 
 ### Pairing a Mac
 
@@ -25,6 +25,10 @@ Both Macs must be on your tailnet.
 **Forget Paired Macs…** revokes every paired Mac at once; **Change Setup…** switches a Mac's role or pairs it again.
 
 While a paired Mac's panel is open, the Mac with the deck runs Pocket Deck's own copy of each plugin next to the Stream Deck app's, and for a minute after it closes. Those copies stay off the [deck-attention](https://github.com/AlexMC/deck-attention) bus (the Stream Deck app's copies keep publishing), and opening another deck's item from a paired panel switches that panel, not your deck.
+
+### Choosing the plugins
+
+**Plugins**, in the menu of the Mac with the deck, lists every installed plugin Pocket Deck can run: one that runs on Node (its `CodePath` is a `.js` file) and comes with a Stream Deck+ profile. Tick the ones to host; Pocket Deck restarts its plugins with them, and the panel reconnects a moment later. Until you choose, it hosts all of them. Plugins written as HTML pages or as native programs, and plugins without a Stream Deck+ profile, can't run here yet.
 
 ## Use
 
@@ -88,12 +92,12 @@ The panel (`ui/`) is a page in a transparent web view inside a native, non-activ
 - A dial's name and hint come from its trigger description: the manifest's `Encoder.TriggerDescription`, or `setTriggerDescription` per dial. Keep `Rotate` short (about 14 characters): it's the name.
 - Pocket Deck draws key images (`setImage`) and the strip's `full-canvas` feedback item; it ignores titles and has no property inspector.
 - For the skins, describe each key and dial right after drawing it, only when the description changed: send `sendToPropertyInspector` with the payload `{ pocketDeck: { glance } }` for that action's context. A key's glance is `{ tag, title, state, detail?, tone, glyph, icon?, blink?, summary? }`; `null` for a key you leave blank. `tone` is one of working, done, blocked, error, idle, empty, actions, off, info; `icon` is a `part` (`image`: a base64 data URL, else `color`), a `progress` ring (`value` 0–1) around one, a `printer`, or a `spool` (`color` `#rrggbb`, `level` 0–1 or null). A dial's glance is `{ line }`, its part of the status line. Pocket Deck ignores glances it can't validate and logs them once.
-- To run under Pocket Deck, a plugin must be a Node plugin (`CodePath` ending in `.js`) with a Stream Deck+ profile (`Profiles`, `DeviceType` 7).
+- To run under Pocket Deck, a plugin must be a Node plugin (`CodePath` ending in `.js`) with a Stream Deck+ profile (`Profiles`, `DeviceType` 7). Pocket Deck shows that profile's current page.
 
-Which plugins it hosts is set in `~/Library/Application Support/Pocket Deck/config.json`, by default:
+The plugins it hosts are kept in `~/Library/Application Support/Pocket Deck/config.json`, which the Plugins menu writes:
 
 ```json
-{ "plugins": ["me.alexcarvalho.rexdeck", "me.alexcarvalho.printdeck"] }
+{ "plugins": ["me.alexcarvalho.printdeck", "me.alexcarvalho.rexdeck"] }
 ```
 
 ## Development

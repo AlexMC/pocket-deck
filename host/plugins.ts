@@ -1,7 +1,7 @@
-// The plugins Pocket Deck hosts: their manifests and the Stream Deck+ profiles they ship.
+// The plugins Pocket Deck can host: their manifests and the Stream Deck+ profiles they ship.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isObject, objectField, parseJson, stringField, type JsonObject } from "./guards.ts";
@@ -25,13 +25,23 @@ export type Plugin = {
   profiles: Profile[];
 };
 
-/** The installed plugins with these UUIDs that run on Node and ship a Stream Deck+ profile. */
-export function loadPlugins(uuids: readonly string[], dir = PLUGINS_DIR): Plugin[] {
-  return uuids
-    .map((uuid) => join(dir, `${uuid}.sdPlugin`))
-    .filter((path) => existsSync(join(path, "manifest.json")))
-    .map((path) => readPlugin(path))
-    .filter((plugin): plugin is Plugin => plugin !== undefined && plugin.profiles.length > 0);
+/**
+ * Every installed plugin Pocket Deck can run, by name: one that runs on Node and ships a Stream Deck+ profile.
+ * A plugin whose manifest or profile can't be read is left out rather than stopping the others.
+ */
+export function discoverPlugins(dir = PLUGINS_DIR): Plugin[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".sdPlugin") && existsSync(join(dir, name, "manifest.json")))
+    .map((name) => {
+      try {
+        return readPlugin(join(dir, name));
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((plugin): plugin is Plugin => plugin !== undefined && plugin.profiles.length > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function readPlugin(dir: string): Plugin | undefined {
@@ -78,19 +88,24 @@ function readTrigger(action: JsonObject): Trigger {
 
 /**
  * A .streamDeckProfile is a zip: `<id>.sdProfile/manifest.json` names the profile and its current page,
- * and `<id>.sdProfile/Profiles/<PAGE>/manifest.json` places the page's actions by "column,row".
+ * and `<id>.sdProfile/Profiles/<PAGE>/manifest.json` places the page's actions by "column,row". Profiles
+ * zipped on Windows name their entries with backslashes; they are matched as paths, and extracted by their
+ * own names (unzip reads `\`, `*`, `?` and `[` in a name as a pattern, so those are escaped).
  */
 export function readProfile(file: string, plugin: string, name: string): Profile | undefined {
   if (!existsSync(file)) return undefined;
-  const entries = execFileSync("unzip", ["-Z1", file], { encoding: "utf8" }).split("\n").filter(Boolean);
-  const read = (entry: string): unknown => parseJson(execFileSync("unzip", ["-p", file, entry], { encoding: "utf8" }));
-  const top = entries.find((entry) => /^[^/]+\.sdProfile\/manifest\.json$/.test(entry));
-  const pages = entries.filter((entry) => /\.sdProfile\/Profiles\/[^/]+\/manifest\.json$/.test(entry));
+  const entries = execFileSync("unzip", ["-Z1", file], { encoding: "utf8" })
+    .split("\n")
+    .filter(Boolean)
+    .map((entry) => ({ entry, path: entry.replaceAll("\\", "/") }));
+  const read = (entry: string): unknown => parseJson(execFileSync("unzip", ["-p", file, entry.replace(/[\\*?[]/g, "\\$&")], { encoding: "utf8" }));
+  const top = entries.find(({ path }) => /^[^/]+\.sdProfile\/manifest\.json$/.test(path));
+  const pages = entries.filter(({ path }) => /\.sdProfile\/Profiles\/[^/]+\/manifest\.json$/.test(path));
   if (!top || !pages.length) return undefined;
-  const header = read(top);
+  const header = read(top.entry);
   if (!isObject(header)) return undefined;
   const current = stringField(objectField(header, "Pages") ?? {}, "Current")?.toLowerCase();
-  const page = read(pages.find((entry) => current && entry.toLowerCase().includes(`/profiles/${current}/`)) ?? pages[0]);
+  const page = read((pages.find(({ path }) => current && path.toLowerCase().includes(`/profiles/${current}/`)) ?? pages[0]).entry);
   if (!isObject(page)) return undefined;
   const slots: Slot[] = [];
   for (const controller of arrayField(page, "Controllers")) {
@@ -103,8 +118,9 @@ export function readProfile(file: string, plugin: string, name: string): Profile
       slots.push({ controller: type, column, row, action: uuid, settings: objectField(action, "Settings") ?? {} });
     }
   }
+  // "Rex Deck+", "Volume Controller+ (Auto)": the "+" marks a Stream Deck+ profile, which every one here is.
   const profileName = stringField(header, "Name") ?? name;
-  return { id: `${plugin}/${name}`, plugin, name, title: profileName.replace(/\s*\+\s*$/, "").toUpperCase(), slots };
+  return { id: `${plugin}/${name}`, plugin, name, title: profileName.replace(/\s*\+(?=\s|$)/g, "").trim().toUpperCase(), slots };
 }
 
 function arrayField(value: JsonObject, key: string): JsonObject[] {

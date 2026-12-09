@@ -1,6 +1,20 @@
 import AppKit
 import ServiceManagement
 
+/// A plugin the station's host can run, and whether it hosts it.
+struct HostablePlugin: Equatable {
+    let uuid: String
+    let name: String
+    var hosted: Bool
+
+    init?(_ object: [String: Any]) {
+        guard let uuid = object["uuid"] as? String, let name = object["name"] as? String else { return nil }
+        self.uuid = uuid
+        self.name = name
+        hosted = object["hosted"] as? Bool ?? false
+    }
+}
+
 /// What the menu bar menu reads and does.
 @MainActor
 protocol StatusMenuDelegate: AnyObject {
@@ -11,9 +25,12 @@ protocol StatusMenuDelegate: AnyObject {
     var skin: Skin { get }
     /// Why the station's host can't run (shown in the menu), if it can't.
     var hostProblem: String? { get }
+    /// The installed plugins the station's host can run, as it last reported them.
+    var plugins: [HostablePlugin] { get }
     func togglePanel()
     func setUseAnyway(_ value: Bool)
     func setSkin(_ skin: Skin)
+    func setPlugin(_ uuid: String, hosted: Bool)
     func retryHost()
     func pairMac()
     func forgetPairedMacs()
@@ -31,6 +48,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let stationItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let toggleItem = NSMenuItem(title: "Show Pocket Deck", action: #selector(toggle), keyEquivalent: " ")
     private let skinItem = NSMenuItem(title: "Skin", action: nil, keyEquivalent: "")
+    private let pluginsItem = NSMenuItem(title: "Plugins", action: nil, keyEquivalent: "")
     private let useAnywayItem = NSMenuItem(title: "Use while Stream Deck+ is connected", action: #selector(toggleUseAnyway), keyEquivalent: "")
     private let pairItem = NSMenuItem(title: "Pair a Mac…", action: #selector(pairMac), keyEquivalent: "")
     private let forgetItem = NSMenuItem(title: "Forget Paired Macs…", action: #selector(forgetPairedMacs), keyEquivalent: "")
@@ -97,6 +115,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             menu.addItem(skinItem)
         }
         if role == .station {
+            pluginsItem.submenu = pluginsMenu()
+            menu.addItem(pluginsItem)
             useAnywayItem.state = delegate?.useAnyway == true ? .on : .off
             menu.addItem(useAnywayItem)
             menu.addItem(.separator())
@@ -115,6 +135,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(loginItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
+    }
+
+    /// The installed plugins Pocket Deck can run, ticked when it hosts them; ticking one restarts the host with it.
+    private func pluginsMenu() -> NSMenu {
+        let submenu = NSMenu(title: "Plugins")
+        submenu.autoenablesItems = false
+        let plugins = delegate?.plugins ?? []
+        for plugin in plugins {
+            let item = NSMenuItem(title: plugin.name, action: #selector(togglePlugin(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = plugin.uuid
+            item.state = plugin.hosted ? .on : .off
+            submenu.addItem(item)
+        }
+        if plugins.isEmpty {
+            let none = NSMenuItem(title: "No installed plugin can run here", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            submenu.addItem(none)
+        }
+        submenu.addItem(.separator())
+        let note = NSMenuItem(title: "Plugins that run on Node and come with a Stream Deck+ profile", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        submenu.addItem(note)
+        return submenu
+    }
+
+    @objc private func togglePlugin(_ item: NSMenuItem) {
+        guard let uuid = item.representedObject as? String else { return }
+        delegate?.setPlugin(uuid, hosted: item.state != .on)
     }
 
     @objc private func retryHost() {

@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import { Deck } from "../host/deck.ts";
 import { isObject, parseJson, type JsonObject } from "../host/guards.ts";
 import type { Snapshot } from "../host/messages.ts";
-import { loadPlugins } from "../host/plugins.ts";
-import { Store } from "../host/store.ts";
+import { discoverPlugins, readProfile } from "../host/plugins.ts";
+import { choosePlugins, chosenPlugins, Store } from "../host/store.ts";
 import { allowedOrigin, isTailscale, parseUiMessage } from "../host/server.ts";
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "fixture-plugin.js");
@@ -86,8 +86,13 @@ before(async () => {
     "2,0": { controller: "Encoder", uuid: `${UUID}.dial`, settings: {} }
   });
   writeProfile(pluginDir, "Two", { "0,0": { controller: "Keypad", uuid: `${UUID}.key`, settings: { name: "zero" } } });
+  // Two plugins it can't run: an HTML plugin, and a Node plugin with no Stream Deck+ profile.
+  for (const [uuid, codePath, profiles] of [["html.plugin", "index.html", [{ Name: "profiles/One", DeviceType: 7 }]], ["mini.plugin", "bin/plugin.js", [{ Name: "profiles/Mini", DeviceType: 0 }]]] as const) {
+    mkdirSync(join(root, "plugins", `${uuid}.sdPlugin`), { recursive: true });
+    writeFileSync(join(root, "plugins", `${uuid}.sdPlugin`, "manifest.json"), JSON.stringify({ UUID: uuid, Name: uuid, CodePath: codePath, Actions: [], Profiles: profiles }));
+  }
 
-  const plugins = loadPlugins([UUID, "missing.plugin"], join(root, "plugins"));
+  const plugins = discoverPlugins(join(root, "plugins"));
   store = new Store(join(root, "state"));
   deck = new Deck(plugins, store, {
     nodePath: process.execPath,
@@ -104,6 +109,36 @@ before(async () => {
   });
   await deck.listen();
   deck.setActive(true);
+});
+
+test("finds the installed plugins it can run, and keeps the choice of which to host", () => {
+  assert.deepEqual(discoverPlugins(join(root, "plugins")).map((plugin) => plugin.uuid), [UUID]);
+  const dir = join(root, "choice");
+  // No choice yet: it hosts every plugin it can run.
+  assert.equal(chosenPlugins(dir), null);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ kept: true }));
+  choosePlugins(["b.plugin", "a.plugin", "b.plugin"], dir);
+  assert.deepEqual(chosenPlugins(dir), ["a.plugin", "b.plugin"]);
+  const config = parseJson(readFileSync(join(dir, "config.json"), "utf8"));
+  assert.ok(isObject(config) && config.kept === true, "the rest of config.json is kept");
+  // Choosing none is a choice: no plugins, not all of them.
+  choosePlugins([], dir);
+  assert.deepEqual(chosenPlugins(dir), []);
+});
+
+test("reads a profile zipped on Windows, whose entries are named with backslashes", () => {
+  const staging = mkdtempSync(join(root, "windows-"));
+  // On a Mac a backslash is an ordinary character in a file name: these flat files zip to Windows-style entries.
+  writeFileSync(join(staging, "W.sdProfile\\manifest.json"), JSON.stringify({ Name: "Windows+", Pages: { Current: "elsewhere" } }));
+  writeFileSync(join(staging, "W.sdProfile\\Profiles\\PAGE\\manifest.json"), JSON.stringify({
+    Controllers: [{ Type: "Keypad", Actions: { "1,0": { UUID: "w.key", Settings: { name: "one" } } } }]
+  }));
+  const file = join(root, "windows.streamDeckProfile");
+  execFileSync("zip", ["-q", file, "W.sdProfile\\manifest.json", "W.sdProfile\\Profiles\\PAGE\\manifest.json"], { cwd: staging });
+  const profile = readProfile(file, "w.plugin", "profiles/Windows");
+  assert.equal(profile?.title, "WINDOWS");
+  assert.deepEqual(profile?.slots, [{ controller: "Keypad", column: 1, row: 0, action: "w.key", settings: { name: "one" } }]);
 });
 
 after(async () => {
