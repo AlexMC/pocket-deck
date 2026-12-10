@@ -31,6 +31,10 @@ protocol StatusMenuDelegate: AnyObject {
     var useAnyway: Bool { get }
     /// The panel's skin, as the UI last reported it.
     var skin: Skin { get }
+    /// How opaque the panel is while the pointer isn't on it.
+    var opacity: CGFloat { get }
+    /// The displays the panel can move to (empty with one display).
+    var displays: [DisplayChoice] { get }
     /// Why the station's host can't run (shown in the menu), if it can't.
     var hostProblem: String? { get }
     /// The profiles the station's host can show, as it last reported them.
@@ -38,6 +42,9 @@ protocol StatusMenuDelegate: AnyObject {
     func togglePanel()
     func setUseAnyway(_ value: Bool)
     func setSkin(_ skin: Skin)
+    func setOpacity(_ value: CGFloat)
+    /// Moves what's showing (a skin, which keeps the display as its own, or the deck) to display `id`.
+    func moveToDisplay(_ id: String)
     func setProfile(_ id: String, shown: Bool)
     func retryHost()
     func pairMac()
@@ -56,6 +63,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let stationItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let toggleItem = NSMenuItem(title: "Show Pocket Deck", action: #selector(toggle), keyEquivalent: " ")
     private let skinItem = NSMenuItem(title: "Skin", action: nil, keyEquivalent: "")
+    private let opacityItem = NSMenuItem(title: "Opacity", action: nil, keyEquivalent: "")
+    private let displayItem = NSMenuItem(title: "Display", action: nil, keyEquivalent: "")
     private let profilesItem = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
     private let useAnywayItem = NSMenuItem(title: "Use while Stream Deck+ is connected", action: #selector(toggleUseAnyway), keyEquivalent: "")
     private let pairItem = NSMenuItem(title: "Pair a Mac…", action: #selector(pairMac), keyEquivalent: "")
@@ -121,6 +130,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             Skin.menuItems(checking: delegate?.skin ?? .deck, target: self, action: #selector(pickSkin(_:))).forEach(skins.addItem)
             skinItem.submenu = skins
             menu.addItem(skinItem)
+            let opacities = NSMenu(title: "Opacity")
+            opacities.autoenablesItems = false
+            PanelOpacity.menuItems(checking: delegate?.opacity ?? 1, target: self, action: #selector(pickOpacity(_:))).forEach(opacities.addItem)
+            opacityItem.submenu = opacities
+            menu.addItem(opacityItem)
+            let choices = delegate?.displays ?? []
+            if !choices.isEmpty {
+                let displays = NSMenu(title: "Display")
+                displays.autoenablesItems = false
+                Displays.menuItems(choices, target: self, action: #selector(pickDisplay(_:))).forEach(displays.addItem)
+                displayItem.submenu = displays
+                menu.addItem(displayItem)
+            }
         }
         if role == .station {
             profilesItem.submenu = profilesMenu()
@@ -196,6 +218,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func pickSkin(_ item: NSMenuItem) {
         guard let name = item.representedObject as? String, let skin = Skin(rawValue: name) else { return }
         delegate?.setSkin(skin)
+    }
+
+    @objc private func pickOpacity(_ item: NSMenuItem) {
+        guard let value = item.representedObject as? CGFloat else { return }
+        delegate?.setOpacity(value)
+    }
+
+    @objc private func pickDisplay(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        delegate?.moveToDisplay(id)
     }
 
     @objc private func toggleUseAnyway() {

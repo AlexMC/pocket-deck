@@ -67,6 +67,8 @@ The dials are flattened: each quarter of the touch strip is one dial, and under 
 
 Scrolling adds up to whole ticks, so a trackpad turns a dial steadily instead of racing; each tick is a light click on a Force Touch trackpad. Drag the panel by the empty space in its title bar, or the puck by its top edge.
 
+**Opacity**, in the menu bar menu or the panel's right-click menu, makes the panel and every skin see-through (100% down to 40%) while the pointer isn't on it; pointing at it brings it back fully. With more than one display, **Display** in the same menus moves what's showing to another display. Each skin keeps its own display and its place on it, and comes back to it when that display is connected again.
+
 **Use while Stream Deck+ is connected**, in the menu of the Mac with the deck, keeps its own panel running with the deck plugged in.
 
 When that Mac is locked, Stream Deck treats the deck as gone while Pocket Deck still sees it plugged in, so its own panel rests until you unlock; paired panels keep working.
@@ -77,14 +79,14 @@ Besides the deck, the panel has six skins: small panels that draw each key from 
 
 | Skin | Where | What it shows |
 | --- | --- | --- |
-| Island | At the notch | One line: the key that most needs you and a dot per key. Point at it to open all eight keys, the status line and the dials. |
-| Dock | At the bottom | The keys as tiles; the ones near the pointer magnify upwards, like the Dock, and the one you point at names itself. |
-| Rail | At the right edge | Every key as a line with its state; point at one for its detail. Drag it up or down by its header. |
-| Pills | Under the menu bar, at the right | The keys that need you, by name; every other key a dot that spells itself out when you point. |
+| Island | At the notch | One line: the key that most needs you and a dot per key, the deck's two rows apart, blinking when a key needs you. Point at it to open the eight keys, shaped as on the deck (keys from plugins that don't describe them look just as they do there), and the dials, each under what its part of the strip shows (rolling when it's too long to fit). |
+| Dock | Along the bottom | The keys as tiles, each with its name over it and its state under it, as on the deck; the ones near the pointer magnify upwards, like the Dock, and the one you point at names itself in full. Beside them, the dials' strip as the deck shows it: scroll over a dial's part, drag across it or click its ‹ › to turn it, click it to press it. Point at the strip for the gear (the menu). Drag the Dock sideways by the line between the keys and the strip. |
+| Rail | At the right edge | The deck turned on its side: each row is one of its columns, the top key, the bottom key (named inside, as in the Dock) and that dial's part of the strip, used as in the Dock. Point at a key for its name, state and detail beside the Rail, and at the Rail for the gear (the menu). Drag it up or down by its header. |
+| Pills | Under the menu bar | The deck's keys in its two rows: the ones that need you by name, the rest as dots, blinking when a key needs you. Point at them to open the deck under them: its keys as in the Island, its dials' strip as in the Dock, and the gear (the menu). Drag them sideways by the grip at their end; past the middle of the screen they turn round, to grow away from the nearer edge. |
 | Halo | Anywhere | A ring of eight arcs around the count of what needs you; point at an arc to name it. Drag it by its centre. |
 | Mini | Anywhere | The eight keys as labelled tiles, the status line and the dials. Drag it by its status line. |
 
-Click a key to press it, as on the deck. Where a skin shows the dials, each is a chip `‹ name ›`: click <kbd>‹</kbd> or <kbd>›</kbd> at its ends to turn it a tick (hold to keep turning), or scroll over it or drag it sideways; click its middle to press it (hold to hold). Click the deck's name, or right-click anywhere, for a menu of your profiles and the skins. "Needs you" counts keys asking for an answer, failed or done, not the keys that summarise them (Rex Deck's Inbox, Print Deck's Alerts). A key from a plugin that doesn't describe its keys (see [For plugin authors](#for-plugin-authors)) shows its title (else its action's name) with its picture beside it, and in the Dock its face as on the deck, its picture with its title over it.
+Click a key to press it, as on the deck. Where a skin shows the dials, each is a chip `‹ name ›`: click <kbd>‹</kbd> or <kbd>›</kbd> at its ends to turn it a tick (hold to keep turning), or scroll over it or drag it sideways; click its middle to press it (hold to hold). Click the deck's name (in the Island, the gear), or right-click anywhere, for a menu of your profiles, the skins, opacity and display. "Needs you" counts keys asking for an answer, failed or done, not the keys that summarise them (Rex Deck's Inbox, Print Deck's Alerts). A key from a plugin that doesn't describe its keys (see [For plugin authors](#for-plugin-authors)) shows its title (else its action's name) with its picture beside it, and in the Dock and the Island its face as on the deck, its picture with its title over it.
 
 ## How it works
 

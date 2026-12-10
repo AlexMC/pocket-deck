@@ -42,28 +42,46 @@
 .skins .tile.blank { opacity: .35; }
 
 /*
- * A key no glance describes, where a skin shows keys as tiles (the Dock): its face as on the deck (its picture, its
- * title over it), a square as tall as the tile. Its title scales with it as the deck's does with a key: --unit is a
- * 72nd of the face's height.
+ * A key no glance describes, where a skin shows keys as tiles (the Dock) or cells (the Island): its face as on the
+ * deck (its picture, its title over it), a square as tall as the tile, on black like a key. Its title scales with it
+ * as the deck's does with a key: --unit is a 72nd of the face's height.
  */
 .skins .face { position: absolute; top: 0; left: 50%; height: 100%; aspect-ratio: 1; transform: translateX(-50%); overflow: hidden; background: #000; container-type: size; }
 .skins .face img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .skins .face .key-title { --unit: calc(100cqh / 72); }
 .skins .tile.has-face { background: #000; }
+/* On black like a key, outlined as the other cells are: over the face, which would cover the cell's own outline. */
+.skins .cell.has-face { background: #000; }
+.skins .cell.has-face::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent);
+}
 
 /* The deck's name (click: the next deck), the status line, the dials as chips (scroll: turn, click: press). */
 .skins .deckname { all: unset; cursor: pointer; font: 700 10px ui-monospace, "SF Mono", monospace; letter-spacing: .08em; color: #a6adc8; white-space: nowrap; }
-.skins .deckname:hover { color: #cdd6f4; }
+.skins .deckname:is(:hover, .hover) { color: #cdd6f4; }
 .skins .elsewhere { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: #f9e2af; vertical-align: 1px; }
 .skins .status, .skins .line { font-size: 10.5px; color: #a6adc8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .skins .action { cursor: pointer; color: #f9e2af; }
 .skins .chips { display: flex; gap: 4px; min-width: 0; }
+/* The dials as on the deck: what each one's part of the strip shows, centred over its chip; rolling to its end and
+   back when it's wider than its column (skins.ts sets --roll, how far, and --roll-time). */
+.skins .dials { display: grid; gap: 4px; min-width: 0; }
+.skins .dials .lcd { font-size: 10.5px; color: #a6adc8; text-align: center; white-space: nowrap; overflow: hidden; min-width: 0; }
+.skins .dials .lcd > span { display: inline-block; }
+.skins .dials .lcd.rolling { text-align: left; mask-image: linear-gradient(90deg, transparent, #000 6px, #000 calc(100% - 6px), transparent); }
+.skins .dials .lcd.rolling > span { animation: lcd-roll var(--roll-time) ease-in-out infinite alternate; }
+@keyframes lcd-roll { 0%, 15% { transform: translateX(0); } 85%, 100% { transform: translateX(var(--roll)); } }
+/* The menu's gear (decks, skins, opacity); the dot on it says another deck has something waiting. */
+.skins .menu { all: unset; position: relative; cursor: pointer; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: #7f849c; }
+.skins .menu:is(:hover, .hover) { color: #cdd6f4; background: rgba(255, 255, 255, .08); }
+.skins .menu .elsewhere { position: absolute; top: 3px; right: 3px; margin: 0; }
 .skins .chip {
   all: unset; cursor: pointer; flex: 1 1 0; min-width: 0; height: 20px; display: flex; align-items: center; border-radius: 6px;
   background: rgba(255, 255, 255, .07); font: 600 10.5px -apple-system, "SF Pro Text", system-ui, sans-serif; color: #cdd6f4;
   transition: background-color .15s;
 }
-.skins .chip:hover { background: rgba(255, 255, 255, .14); }
+.skins .chip:is(:hover, .hover) { background: rgba(255, 255, 255, .14); }
 .skins .chip.down { background: rgba(255, 255, 255, .24); }
 .skins .chip .name { flex: 1 1 auto; min-width: 0; padding: 0 6px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .skins .chip .step + .name { padding: 0 2px; }
@@ -71,7 +89,7 @@
 .skins .chip .step { flex: none; align-self: stretch; width: 14px; display: grid; place-items: center; font-size: 12px; color: #7f849c; transition: color .15s, background-color .15s; }
 .skins .chip .step:first-child { border-radius: 6px 0 0 6px; }
 .skins .chip .step:last-child { border-radius: 0 6px 6px 0; }
-.skins .chip .step:hover { color: #cdd6f4; background: rgba(255, 255, 255, .1); }
+.skins .chip .step:is(:hover, .hover) { color: #cdd6f4; background: rgba(255, 255, 255, .1); }
 .skins .chip .step.down { color: #fff; background: rgba(255, 255, 255, .24); }
 
 /* Labelled cells: Island and Mini. */
@@ -84,52 +102,86 @@
 .skins .cell .title { font-weight: 700; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .skins .cell .state { font: 700 9.5px ui-monospace, "SF Mono", monospace; color: var(--c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* ---- Island: one line at the notch, the key that matters most; opens into labelled cells */
+/* ---- Island: one line at the notch, the key that matters most; opens into the deck's keys */
 .skins[data-skin="island"] .shell {
   left: 50%; top: 0; transform: translateX(-50%); width: 330px; height: 34px; overflow: hidden;
   border-radius: 0 0 17px 17px; background: #000; box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
   transition: width .35s cubic-bezier(.2, .9, .2, 1), height .35s cubic-bezier(.2, .9, .2, 1), border-radius .35s;
 }
-.skins[data-skin="island"] .shell:hover { width: 500px; height: 252px; border-radius: 0 0 24px 24px; }
+/* `.hover` is the page's own hover, for while WebKit doesn't follow the pointer (another app has focus): skins.ts. */
+.skins[data-skin="island"] .shell:is(:hover, .hover) { width: 420px; height: 272px; border-radius: 0 0 24px 24px; }
 .skins[data-skin="island"] .line { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; white-space: nowrap; }
 .skins[data-skin="island"] .headline { flex: 0 1 auto; min-width: 0; font-weight: 700; color: var(--c, #cdd6f4); overflow: hidden; text-overflow: ellipsis; }
 .skins[data-skin="island"] .line > .state { flex: none; font: 600 10.5px ui-monospace, "SF Mono", monospace; color: #a6adc8; }
 .skins[data-skin="island"] .dots { display: flex; gap: 3px; margin-left: auto; flex: none; }
 .skins[data-skin="island"] .dots i { display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+/* The deck's first row of keys, then its second. */
+.skins[data-skin="island"] .dots i:nth-child(4) { margin-right: 6px; }
 .skins[data-skin="island"] .dots i.blank { opacity: .3; }
 .skins[data-skin="island"] .grid,
 .skins[data-skin="island"] .foot { opacity: 0; transition: opacity .2s .12s; }
-.skins[data-skin="island"] .shell:hover .grid,
-.skins[data-skin="island"] .shell:hover .foot { opacity: 1; }
-.skins[data-skin="island"] .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 4px 10px 8px; }
-.skins[data-skin="island"] .cell { height: 68px; padding: 7px 8px; }
-.skins[data-skin="island"] .cell .icon, .skins[data-skin="island"] .cell .picture { position: absolute; right: 6px; top: 7px; width: 28px; height: 28px; color: var(--c); border-radius: 6px; }
-.skins[data-skin="island"] .cell.has-icon .tag, .skins[data-skin="island"] .cell.has-icon .title { padding-right: 28px; }
-/* A picture that is its key's content (no glance describes the key) is drawn larger, leaving the name its room. */
-.skins[data-skin="island"] .cell.has-picture .picture { width: 30px; height: 30px; border-radius: 7px; }
-.skins[data-skin="island"] .cell.has-picture .tag, .skins[data-skin="island"] .cell.has-picture .title { padding-right: 32px; }
-.skins[data-skin="island"] .foot { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; margin: 0 12px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .1); }
-.skins[data-skin="island"] .foot .chips { grid-column: 1 / -1; }
+.skins[data-skin="island"] .shell:is(:hover, .hover) .grid,
+.skins[data-skin="island"] .shell:is(:hover, .hover) .foot { opacity: 1; }
+/* Keys shaped as on the deck (the Island's, the Pills' panel): squares, their corners and gaps in the deck's
+   proportion (10 of 108). */
+.skins[data-skin="island"] .grid { display: grid; grid-template-columns: repeat(4, 80px); justify-content: center; gap: 8px; padding: 4px 10px 10px; }
+.skins:is([data-skin="island"], [data-skin="pills"]) .cell { width: 80px; height: 80px; padding: 7px; border-radius: 8px; }
+.skins:is([data-skin="island"], [data-skin="pills"]) .cell .icon { position: absolute; right: 6px; top: 6px; width: 26px; height: 26px; color: var(--c); border-radius: 6px; }
+/* The mark takes the top-right corner; the name and state below it have the key's whole width. */
+.skins:is([data-skin="island"], [data-skin="pills"]) .cell.has-icon .tag { padding-right: 26px; }
+.skins[data-skin="island"] .foot { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; margin: 0 12px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .1); }
 
 /* ---- Dock: a fixed-height bar; keys magnify upwards out of it, like the macOS Dock (skins.ts places them) */
-.skins[data-skin="dock"] .shell { left: 50%; bottom: 8px; transform: translateX(-50%); height: 58px; }
+.skins[data-skin="dock"] .shell { left: 50%; bottom: 8px; transform: translateX(-50%); height: 72px; }
 .skins[data-skin="dock"] .bar { position: absolute; top: 0; bottom: 0; left: 0; right: 0; border-radius: 18px; }
 .skins[data-skin="dock"] .row { position: relative; height: 100%; display: flex; align-items: flex-end; gap: 6px; padding: 0 10px 8px; }
-.skins[data-skin="dock"] .slot { position: relative; flex: none; width: 42px; height: 42px; }
-.skins[data-skin="dock"] .slot .tile { position: absolute; left: 0; bottom: 0; width: 42px; height: 42px; transform-origin: bottom center; }
+.skins[data-skin="dock"] .slot { position: relative; flex: none; width: 56px; height: 56px; }
+.skins[data-skin="dock"] .slot .tile { position: absolute; left: 0; bottom: 0; width: 56px; height: 56px; transform-origin: bottom center; }
+/* A labelled tile (the Dock's, the Rail's), as the deck's keys are: its name (two lines at most) over its mark, its
+   state under it. */
+.skins .tile.labelled { grid-template-rows: auto 1fr auto; gap: 1px; padding: 5px 4px 4px; box-sizing: border-box; }
+.skins .tile.labelled .name {
+  max-width: 100%; font: 650 8px/1.15 -apple-system, "SF Pro Text", system-ui, sans-serif; color: #cdd6f4; text-align: center;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.skins .tile.labelled .glyph { font-size: 14px; }
+.skins .tile.labelled .icon { width: 22px; height: 22px; }
+.skins .tile.labelled .state { max-width: 100%; font: 700 7px ui-monospace, "SF Mono", monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Arriving and following the pointer are drawn frame by frame (skins.ts); letting go eases everything back. */
 .skins[data-skin="dock"] .shell.settling .tile,
 .skins[data-skin="dock"] .shell.settling .sep,
 .skins[data-skin="dock"] .shell.settling .status { transition: transform .22s cubic-bezier(.2, .8, .2, 1); }
 .skins[data-skin="dock"] .shell.settling .bar { transition: left .22s cubic-bezier(.2, .8, .2, 1), right .22s cubic-bezier(.2, .8, .2, 1); }
-.skins[data-skin="dock"] .sep { width: 1px; height: 34px; margin: 0 4px 4px; background: rgba(255, 255, 255, .2); }
-.skins[data-skin="dock"] .status { display: grid; align-content: center; gap: 3px; width: 230px; height: 42px; padding: 0 10px; border-radius: 10px; background: rgba(0, 0, 0, .4); }
-.skins[data-skin="dock"] .status .chips { display: none; }
-.skins[data-skin="dock"] .status:hover .chips { display: flex; }
-.skins[data-skin="dock"] .status:hover .line { display: none; }
+/* The separator is also the Dock's handle: a 1px line in a 9px strip that drags it along the bottom. */
+.skins[data-skin="dock"] .sep { width: 9px; height: 48px; margin: 0 0 4px; cursor: grab; background: linear-gradient(rgba(255, 255, 255, .2), rgba(255, 255, 255, .2)) center / 1px 100% no-repeat; }
+/*
+ * The dials' strip as on the deck: each quarter 2:1 like the deck's (200 × 100 units at --s); the gear in a column of
+ * its own after it, clear of the last dial's ›, shown on hover. While resting, the note in the strip's place.
+ */
+.skins[data-skin="dock"] .status { display: grid; grid-template-columns: auto 26px; align-items: center; height: 56px; min-width: 120px; border-radius: 10px; background: #000; overflow: hidden; }
+.skins[data-skin="dock"] .status > .line { padding: 0 4px 0 12px; }
+.skins[data-skin="dock"] .status > .menu { justify-self: center; width: 22px; height: 22px; opacity: 0; transition: opacity .15s; }
+.skins[data-skin="dock"] .status:is(:hover, .hover) > .menu { opacity: 1; }
+/* Another deck waits on you: the gear's dot shows without hovering. */
+.skins[data-skin="dock"] .status > .menu:has(.elsewhere) { opacity: 1; }
+.skins .lcdstrip { display: flex; height: 100%; }
+.skins .lcdstrip .quarter + .quarter { box-shadow: -1px 0 0 rgba(255, 255, 255, .08); }
+/* A dial's quarter of the strip (the Dock's, the Rail's): 112 × 56, the deck's 2:1. */
+.skins .quarter { position: relative; flex: none; width: 112px; height: 56px; cursor: pointer; background: #000; }
+.skins .quarter > img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.skins .quarter .feedback { --s: calc(56px / 100); }
+.skins .quarter.down::after { content: ""; position: absolute; inset: 0; background: rgba(255, 255, 255, .14); }
+.skins .quarter .step {
+  position: absolute; top: 0; bottom: 0; width: 16px; display: grid; place-items: center; z-index: 1;
+  font-size: 14px; color: #cdd6f4; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .15s;
+}
+.skins .quarter .step:first-of-type { left: 0; }
+.skins .quarter .step:last-of-type { right: 0; }
+.skins .quarter:is(:hover, .hover) .step { opacity: 1; }
+.skins .quarter .step.down { background: rgba(255, 255, 255, .24); }
 /* The name of the key under the pointer: up to two lines, kept inside the window by skins.ts. */
 .skins[data-skin="dock"] .bubble {
-  position: absolute; bottom: calc(100% + 64px); left: 0; transform: translateX(-50%); padding: 5px 10px; border-radius: 8px;
+  position: absolute; bottom: calc(100% + 50px); left: 0; transform: translateX(-50%); padding: 5px 10px; border-radius: 8px;
   width: max-content; max-width: 300px; text-align: center; line-height: 1.35;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   background: rgba(17, 17, 24, .92); box-shadow: 0 6px 18px rgba(0, 0, 0, .4); font-size: 11.5px; opacity: 0; transition: opacity .12s; pointer-events: none;
@@ -137,41 +189,53 @@
 .skins[data-skin="dock"] .bubble b { color: var(--c); }
 .skins[data-skin="dock"] .bubble.on { opacity: 1; }
 
-/* ---- Rail: a list on the screen's edge; each row opens its detail smoothly */
-.skins[data-skin="rail"] .shell { right: 8px; top: 16px; width: 196px; padding: 8px; border-radius: 16px; display: grid; gap: 3px; }
-.skins[data-skin="rail"] .head { display: flex; align-items: center; gap: 6px; padding: 0 4px 4px; }
-.skins[data-skin="rail"] .grip { flex: 1; align-self: stretch; min-height: 14px; cursor: grab; }
+/* ---- Rail: the deck turned on its side, at the screen's edge: rows of top key, bottom key and that dial's quarter */
+.skins[data-skin="rail"] .shell { right: 8px; top: 16px; padding: 8px; border-radius: 16px; display: grid; gap: 6px; }
+.skins[data-skin="rail"] .head { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 2px 0 4px; }
+.skins[data-skin="rail"] .grip { flex: 1; align-self: stretch; cursor: grab; }
 .skins[data-skin="rail"] .count { font: 700 10px ui-monospace, "SF Mono", monospace; letter-spacing: .08em; color: #9399b2; white-space: nowrap; }
-.skins[data-skin="rail"] .row { display: grid; grid-template-columns: 24px 1fr auto; column-gap: 8px; align-items: center; padding: 4px 6px; border-radius: 8px; transition: background-color .2s ease; }
-.skins[data-skin="rail"] .row:hover { background-color: rgba(255, 255, 255, .08); }
-.skins[data-skin="rail"] .row .tile { width: 24px; height: 24px; border-radius: 6px; }
-.skins[data-skin="rail"] .row .tile .glyph { font-size: 11px; }
-.skins[data-skin="rail"] .row .title { font-weight: 650; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.skins[data-skin="rail"] .row .state { font: 700 9.5px ui-monospace, "SF Mono", monospace; color: var(--c); white-space: nowrap; }
-.skins[data-skin="rail"] .row .detail { grid-column: 2 / -1; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .26s cubic-bezier(.2, .8, .2, 1), opacity .2s ease; }
-.skins[data-skin="rail"] .row .detail > span { min-height: 0; overflow: hidden; font-size: 10.5px; line-height: 16px; color: #7f849c; white-space: nowrap; text-overflow: ellipsis; }
-.skins[data-skin="rail"] .row:hover .detail { grid-template-rows: 1fr; opacity: 1; }
-.skins[data-skin="rail"] .foot { display: grid; gap: 6px; margin-top: 4px; padding: 6px 4px 2px; border-top: 1px solid rgba(255, 255, 255, .1); }
-.skins[data-skin="rail"] .foot .status { white-space: normal; }
-.skins[data-skin="rail"] .foot .chips { display: grid; grid-template-columns: 1fr 1fr; }
+.skins[data-skin="rail"] .head > .menu { width: 22px; height: 22px; opacity: 0; transition: opacity .15s; }
+.skins[data-skin="rail"] .shell:is(:hover, .hover) .head > .menu, .skins[data-skin="rail"] .head > .menu:has(.elsewhere) { opacity: 1; }
+.skins[data-skin="rail"] .grid { display: grid; grid-template-columns: 56px 56px 112px; grid-auto-rows: 56px; gap: 6px; }
+.skins[data-skin="rail"] .grid .tile { width: 56px; height: 56px; }
+.skins[data-skin="rail"] .dialcell { border-radius: 8px; overflow: hidden; }
+.skins[data-skin="rail"] .dialcell.absent { background: rgba(255, 255, 255, .04); }
+/* The key under the pointer, named in full to the Rail's left, level with it (skins.ts sets top). */
+.skins[data-skin="rail"] .bubble {
+  position: absolute; right: calc(100% + 10px); transform: translateY(-50%); padding: 5px 10px; border-radius: 8px;
+  width: max-content; max-width: 240px; line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  background: rgba(17, 17, 24, .92); box-shadow: 0 6px 18px rgba(0, 0, 0, .4); font-size: 11.5px; opacity: 0; transition: opacity .12s; pointer-events: none;
+}
+.skins[data-skin="rail"] .bubble b { color: var(--c); }
+.skins[data-skin="rail"] .bubble.on { opacity: 1; }
 
-/* ---- Pills: what needs you as words; the rest dots that grow into pills */
-.skins[data-skin="pills"] .shell { right: 8px; top: 6px; display: flex; align-items: center; gap: 5px; padding: 5px; border-radius: 16px; }
+/* ---- Pills: the deck's keys in its two rows under the menu bar, the ones that need you by name; opens into the deck */
+.skins[data-skin="pills"] .shell { right: 8px; top: 6px; display: flex; flex-direction: column; align-items: flex-end; padding: 5px; border-radius: 16px; }
+/* Turned round on the left half of the screen: pinned left, growing rightwards. */
+.skins[data-skin="pills"][data-align="left"] .shell { right: auto; left: 8px; align-items: flex-start; }
+.skins[data-skin="pills"] .row { display: flex; align-items: center; gap: 5px; min-height: 22px; }
+/* The handle, at the end nearer the screen's edge. */
+.skins[data-skin="pills"] .grip {
+  flex: none; order: 1; width: 8px; height: 22px; border-radius: 4px; cursor: grab;
+  background: radial-gradient(circle, rgba(255, 255, 255, .4) 1px, transparent 1.4px) center / 4px 4px;
+}
+.skins[data-skin="pills"][data-align="left"] .grip { order: -1; }
 .skins[data-skin="pills"] .pill {
   display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px 0 7px; border-radius: 11px; white-space: nowrap;
   background: color-mix(in srgb, var(--c, #cdd6f4) 22%, rgba(17, 17, 24, .6)); color: var(--c, #cdd6f4); font-size: 11.5px; font-weight: 700;
 }
 .skins[data-skin="pills"] .pill .glyph { font: 800 11px ui-monospace, "SF Mono", monospace; }
-.skins[data-skin="pills"] .dot {
-  display: flex; align-items: center; height: 9px; min-width: 9px; padding: 0; border-radius: 11px; background-color: var(--c);
-  transition: height .3s cubic-bezier(.2, .8, .2, 1), padding .3s cubic-bezier(.2, .8, .2, 1), background-color .3s ease;
-}
-.skins[data-skin="pills"] .shell:hover .dot { height: 22px; padding: 0 8px; background-color: color-mix(in srgb, var(--c) 22%, rgba(17, 17, 24, .6)); }
-.skins[data-skin="pills"] .dot .name {
-  max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; font-size: 11px; font-weight: 650; color: var(--c);
-  transition: max-width .34s cubic-bezier(.2, .8, .2, 1), opacity .22s ease .06s;
-}
-.skins[data-skin="pills"] .shell:hover .dot .name { max-width: 120px; opacity: 1; }
+.skins[data-skin="pills"] .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background-color: var(--c); }
+.skins[data-skin="pills"] .dot.blank { opacity: .3; }
+/* The deck's first row of keys, then its second. */
+.skins[data-skin="pills"] .rowend { margin-right: 7px; }
+/* Opened: the deck under the line, its keys as on the deck, its dials' strip and the gear. */
+.skins[data-skin="pills"] .opened { display: none; gap: 8px; padding: 8px 3px 3px; }
+.skins[data-skin="pills"] .shell:is(:hover, .hover) .opened { display: grid; animation: pills-open .18s ease-out; }
+@keyframes pills-open { from { opacity: 0; transform: translateY(-4px); } }
+.skins[data-skin="pills"] .grid { display: grid; grid-template-columns: repeat(4, 80px); justify-content: center; gap: 8px; }
+.skins[data-skin="pills"] .foot { display: grid; grid-template-columns: auto 26px; justify-content: center; align-items: center; gap: 4px; }
+.skins[data-skin="pills"] .foot .lcdstrip { border-radius: 8px; overflow: hidden; }
 
 /* ---- Halo: eight arcs around the count of what needs you; the arc you point at is redrawn on top */
 .skins[data-skin="halo"] .shell { left: 50%; bottom: 16px; transform: translateX(-50%); width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; }
@@ -193,13 +257,13 @@
   background: rgba(17, 17, 24, .92); font-size: 11.5px; opacity: 0; transition: opacity .12s; pointer-events: none;
 }
 .skins[data-skin="halo"] .label b { color: var(--c); }
-.skins[data-skin="halo"] .shell:hover .label:not(:empty) { opacity: 1; }
+.skins[data-skin="halo"] .shell:is(:hover, .hover) .label:not(:empty) { opacity: 1; }
 
 /* ---- Mini: the eight keys as legible tiles that lift under the pointer */
 .skins[data-skin="mini"] .shell { left: 20px; top: 20px; width: 300px; padding: 8px; border-radius: 16px; display: grid; gap: 7px; }
 .skins[data-skin="mini"] .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .skins[data-skin="mini"] .cell { height: 60px; padding: 5px 6px; transition: transform .18s cubic-bezier(.2, .8, .2, 1), box-shadow .18s ease, background-color .18s ease; }
-.skins[data-skin="mini"] .cell:not(.blank):hover {
+.skins[data-skin="mini"] .cell:not(.blank):is(:hover, .hover) {
   transform: translateY(-2px) scale(1.05); z-index: 1; background-color: color-mix(in srgb, var(--c) 28%, #111118);
   box-shadow: inset 0 0 0 1.5px var(--c), 0 8px 18px color-mix(in srgb, var(--c) 35%, transparent);
 }

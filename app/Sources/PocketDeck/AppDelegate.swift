@@ -198,6 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
     var isPanelShown: Bool { panel.wantsVisible }
     var useAnyway: Bool { Settings.useAnyway }
     var skin: Skin { panel.skin }
+    var opacity: CGFloat { panel.opacity }
+    var displays: [DisplayChoice] { panel.displayChoices }
     var hostProblem: String? { activeRole == .station ? host.problem : nil }
 
     func togglePanel() {
@@ -211,6 +213,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, StatusMenuDelegate {
 
     func setSkin(_ skin: Skin) {
         panel.requestSkin(skin)
+    }
+
+    func setOpacity(_ value: CGFloat) {
+        panel.setOpacity(value)
+    }
+
+    func moveToDisplay(_ id: String) {
+        panel.moveToDisplay(id)
     }
 
     /// Shows `id` or stops showing it: the host saves the choice and restarts with it, and the panel reconnects.

@@ -10,6 +10,8 @@ final class DeckPanel: NSPanel {
         case fixed
         /// Up and down only (the `right` anchor).
         case vertical
+        /// Sideways only (the `bottom` and `top` anchors).
+        case horizontal
         case free
     }
 
@@ -17,6 +19,11 @@ final class DeckPanel: NSPanel {
     var dragRegions: [CGRect] = []
     /// nil for the deck, which uses the system's window drag.
     var skinDrag: SkinDrag?
+    /// The part of a skin's window it draws in (top-left window points): what a drag keeps on screen. The rest of
+    /// the window is room for hover states, and may go past the screen's edge. nil: the whole window.
+    var dragShell: CGRect?
+    /// The visible frame of the display a skin on a screen edge stays on while dragged.
+    var edgeBounds: CGRect?
     /// A skin drag ended having moved the window.
     var onSkinDragEnd: (() -> Void)?
     /// Skins are placed exactly, the notch one over the menu bar; the deck lets AppKit constrain it.
@@ -32,14 +39,11 @@ final class DeckPanel: NSPanel {
             case nil:
                 performDrag(with: event)
                 return
-            case .vertical?:
-                trackSkinDrag(vertical: true)
-                return
-            case .free?:
-                trackSkinDrag(vertical: false)
-                return
             case .fixed?:
                 break
+            case let drag?:
+                trackSkinDrag(drag)
+                return
             }
         }
         super.sendEvent(event)
@@ -56,22 +60,24 @@ final class DeckPanel: NSPanel {
         return dragRegions.contains { $0.contains(topLeft) }
     }
 
-    /// Follows the pointer until the button is released, kept inside the visible frame of the screen under the
-    /// pointer (free) or of the window's screen (vertical).
-    private func trackSkinDrag(vertical: Bool) {
+    /// Follows the pointer until the button is released, its shell kept inside the visible frame of the screen under
+    /// the pointer (free) or of its display (along an edge).
+    private func trackSkinDrag(_ drag: SkinDrag) {
         let start = NSEvent.mouseLocation
         let origin = frame.origin
         var moved = false
         while let event = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), event.type == .leftMouseDragged {
             let mouse = NSEvent.mouseLocation
             var target = CGRect(
-                x: vertical ? origin.x : origin.x + mouse.x - start.x,
-                y: origin.y + mouse.y - start.y,
+                x: drag == .vertical ? origin.x : origin.x + mouse.x - start.x,
+                y: drag == .horizontal ? origin.y : origin.y + mouse.y - start.y,
                 width: frame.width,
                 height: frame.height
             )
-            let pointerScreen = vertical ? nil : NSScreen.screens.first { $0.frame.contains(mouse) }
-            if let bounds = (pointerScreen ?? screen ?? NSScreen.main)?.visibleFrame { target = Self.clamp(target, to: bounds) }
+            let bounds = drag == .free
+                ? (NSScreen.screens.first { $0.frame.contains(mouse) } ?? screen)?.visibleFrame
+                : edgeBounds ?? screen?.visibleFrame
+            if let bounds { target = Self.clamp(target, keeping: dragShell, to: bounds) }
             guard target.origin != frame.origin else { continue }
             setFrameOrigin(target.origin)
             moved = true
@@ -85,6 +91,14 @@ final class DeckPanel: NSPanel {
         // Too tall for the screen: keep the top visible.
         result.origin.y = min(bounds.maxY - frame.height, max(frame.minY, bounds.minY))
         return result
+    }
+
+    /// `frame` moved so that `shell` (top-left window points) lies inside `bounds`; the whole frame without one.
+    static func clamp(_ frame: CGRect, keeping shell: CGRect?, to bounds: CGRect) -> CGRect {
+        guard let shell else { return clamp(frame, to: bounds) }
+        let onScreen = CGRect(x: frame.minX + shell.minX, y: frame.maxY - shell.maxY, width: shell.width, height: shell.height)
+        let kept = clamp(onScreen, to: bounds)
+        return frame.offsetBy(dx: kept.minX - onScreen.minX, dy: kept.minY - onScreen.minY)
     }
 }
 
@@ -109,13 +123,15 @@ enum Skin: String, CaseIterable, Sendable {
 }
 
 enum SkinAnchor: String, Sendable {
-    case notch, bottom, right, topRight, free
+    /// `top`: under the menu bar, at the right until dragged along it.
+    case notch, bottom, right, top, free
 
     var drag: DeckPanel.SkinDrag {
         switch self {
         case .right: .vertical
+        case .bottom, .top: .horizontal
         case .free: .free
-        case .notch, .bottom, .topRight: .fixed
+        case .notch: .fixed
         }
     }
 }
@@ -132,23 +148,107 @@ struct SkinLayout {
     var placement: Placement
     /// nil: no native glass (the skin draws its own).
     var glass: (frame: CGRect, radius: CGFloat)?
-    /// Where the window takes the mouse; elsewhere clicks go to what's behind it.
+    /// Where the window takes the mouse; elsewhere clicks go to what's behind it. The first is the skin's shell.
     var hit: [CGRect]
 }
 
-/// Where the user dragged each movable skin: UserDefaults `skinPositions`, skin name → window origin.
-enum SkinPositions {
-    private static let key = "skinPositions"
+/// Where each skin was put, kept in UserDefaults `skinPlaces` (skin name → `display`, `offset`): the display chosen
+/// for it or dragged to, and its window's origin from that display's visible frame, kept relative so the skin keeps
+/// its place when moved to another display or when the displays are rearranged.
+struct SkinPlace {
+    var display: String?
+    var offset: CGPoint?
 
-    static func origin(for skin: Skin) -> CGPoint? {
-        guard let saved = UserDefaults.standard.dictionary(forKey: key)?[skin.rawValue] as? String else { return nil }
-        return NSPointFromString(saved)
+    private static let key = "skinPlaces"
+
+    static func of(_ skin: Skin) -> SkinPlace {
+        let entry = UserDefaults.standard.dictionary(forKey: key)?[skin.rawValue] as? [String: String] ?? [:]
+        return SkinPlace(display: entry["display"], offset: entry["offset"].map(NSPointFromString))
     }
 
-    static func store(_ origin: CGPoint, for skin: Skin) {
-        var positions = UserDefaults.standard.dictionary(forKey: key) ?? [:]
-        positions[skin.rawValue] = NSStringFromPoint(origin)
-        UserDefaults.standard.set(positions, forKey: key)
+    func store(for skin: Skin) {
+        var places = UserDefaults.standard.dictionary(forKey: Self.key) ?? [:]
+        var entry: [String: String] = [:]
+        if let display { entry["display"] = display }
+        if let offset { entry["offset"] = NSStringFromPoint(offset) }
+        places[skin.rawValue] = entry
+        UserDefaults.standard.set(places, forKey: Self.key)
+    }
+}
+
+/// A display as the menus offer it.
+struct DisplayChoice {
+    var id: String
+    var name: String
+    var current: Bool
+}
+
+/// Displays by their UUID, which stays the same across restarts and reconnections (a display number doesn't).
+@MainActor
+enum Displays {
+    static func id(of screen: NSScreen) -> String? {
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    static func screen(id: String) -> NSScreen? {
+        NSScreen.screens.first { Self.id(of: $0) == id }
+    }
+
+    /// The connected displays by name (numbered when two share one), `current` marked; empty with only one, where
+    /// there is nothing to choose.
+    static func choices(current: NSScreen?) -> [DisplayChoice] {
+        let screens = NSScreen.screens
+        guard screens.count > 1 else { return [] }
+        let currentID = current.flatMap(id(of:))
+        var seen: [String: Int] = [:]
+        return screens.compactMap { screen in
+            guard let id = id(of: screen) else { return nil }
+            let name = screen.localizedName
+            seen[name, default: 0] += 1
+            let count = seen[name] ?? 1
+            return DisplayChoice(id: id, name: count > 1 ? "\(name) (\(count))" : name, current: id == currentID)
+        }
+    }
+
+    /// The choices as menu items; each item's `representedObject` is the display's id.
+    static func menuItems(_ choices: [DisplayChoice], target: AnyObject, action: Selector) -> [NSMenuItem] {
+        choices.map { choice in
+            let item = NSMenuItem(title: choice.name, action: action, keyEquivalent: "")
+            item.target = target
+            item.representedObject = choice.id
+            item.state = choice.current ? .on : .off
+            return item
+        }
+    }
+}
+
+/// How opaque the panel is while the pointer isn't on it (it's always fully opaque under the pointer): UserDefaults
+/// `panelOpacity`, the same for the deck and every skin.
+enum PanelOpacity {
+    private static let key = "panelOpacity"
+    static let choices: [CGFloat] = [1, 0.85, 0.7, 0.55, 0.4]
+
+    static var stored: CGFloat {
+        let value = UserDefaults.standard.double(forKey: key)
+        return value > 0 && value <= 1 ? value : 1
+    }
+
+    static func store(_ value: CGFloat) {
+        UserDefaults.standard.set(Double(value), forKey: key)
+    }
+
+    /// The choices as menu items, `current` checked; each item's `representedObject` is the opacity.
+    @MainActor
+    static func menuItems(checking current: CGFloat, target: AnyObject, action: Selector) -> [NSMenuItem] {
+        choices.map { value in
+            let item = NSMenuItem(title: "\(Int((value * 100).rounded()))%", action: action, keyEquivalent: "")
+            item.target = target
+            item.representedObject = value
+            item.state = abs(value - current) < 0.001 ? .on : .off
+            return item
+        }
     }
 }
 
@@ -222,8 +322,17 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     private var loaded = false
     /// The current skin's layout; nil for the deck.
     private var layout: SkinLayout?
-    /// Polls the pointer against `layout.hit` while a skin other than the deck is visible.
-    private var clickThroughTimer: Timer?
+    /// Polls the pointer while the panel is visible and either a skin shows (against `layout.hit`, for click-through
+    /// and hover) or the panel is see-through (for hover).
+    private var pointerTimer: Timer?
+    /// How opaque the panel is while the pointer isn't on it.
+    private(set) var opacity = PanelOpacity.stored
+    /// The alpha the panel is showing or fading to.
+    private var shownAlpha: CGFloat = PanelOpacity.stored
+    /// The display the current skin was placed on.
+    private var placedDisplay: String?
+    /// The panel's own menu is open: it stays fully opaque meanwhile.
+    private var menuOpen = false
     /// The deck's case radius, from its last `resize`; restored when the deck comes back.
     private var deckRadius: CGFloat = defaultRadius
 
@@ -261,6 +370,7 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.delegate = self
         panel.onSkinDragEnd = { [weak self] in self?.skinDragEnded() }
+        panel.alphaValue = opacity
 
         webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = .clear
@@ -331,13 +441,13 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     func show() {
         wantsVisible = true
         if loaded { panel.orderFrontRegardless() }
-        updateClickThrough()
+        updatePointerTracking()
     }
 
     func hide() {
         wantsVisible = false
         panel.orderOut(nil)
-        updateClickThrough()
+        updatePointerTracking()
     }
 
     func toggle() {
@@ -454,7 +564,7 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         guard skin != .deck else { return }
         skin = .deck
         layout = nil
-        updateClickThrough()
+        updatePointerTracking()
         panel.ignoresMouseEvents = false
         panel.skinDrag = nil
         panel.keepsFrameAsSet = false
@@ -475,23 +585,26 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     /// while the UI animates) only the glass and hit rects change.
     private func apply(_ layout: SkinLayout) {
         let placed = self.layout?.placement == layout.placement
+        // A skin with no display of its own appears where the panel is now.
+        let here = currentScreen()
         if skin == .deck, loaded { saveFrame() }
         skin = layout.placement.skin
         self.layout = layout
+        panel.dragShell = layout.hit.first
         if !placed {
             panel.skinDrag = layout.placement.anchor.drag
             panel.keepsFrameAsSet = true
             panel.level = layout.placement.anchor == .notch ? .statusBar : .floating
             panel.hasShadow = false
             glass.autoresizingMask = []
-            panel.setFrame(frame(for: layout.placement), display: true)
+            position(layout, fallback: here)
         }
         placeGlass(layout.glass)
         if !loaded {
             loaded = true
             if wantsVisible { panel.orderFrontRegardless() }
         }
-        updateClickThrough()
+        updatePointerTracking()
     }
 
     /// Moves the glass to `glass` (top-left window points) at once; hides it for nil.
@@ -509,69 +622,163 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         CATransaction.commit()
     }
 
-    /// The window's frame for a skin, on the panel's screen (else the main screen; for a `free` skin, the screen
-    /// its saved position is on).
-    private func frame(for placement: SkinLayout.Placement) -> CGRect {
-        let size = placement.size
-        let saved = SkinPositions.origin(for: placement.skin)
-        let savedScreen = placement.anchor == .free
-            ? saved.flatMap { origin in NSScreen.screens.first { $0.visibleFrame.intersects(CGRect(origin: origin, size: size)) } }
-            : nil
-        guard let screen = savedScreen ?? panel.screen ?? NSScreen.main else { return CGRect(origin: panel.frame.origin, size: size) }
+    /// The display the panel is on: the current skin's, else the deck's window's.
+    private func currentScreen() -> NSScreen? {
+        if layout != nil, let screen = placedDisplay.flatMap(Displays.screen(id:)) { return screen }
+        return panel.screen
+    }
+
+    /// Places the current skin's window on its display (else on `fallback`, else the main one).
+    private func position(_ layout: SkinLayout, fallback: NSScreen?) {
+        let size = layout.placement.size
+        let place = SkinPlace.of(layout.placement.skin)
+        guard let screen = place.display.flatMap(Displays.screen(id:)) ?? fallback ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
-        switch placement.anchor {
+        let offset = place.offset
+        var frame: CGRect
+        switch layout.placement.anchor {
         case .notch:
-            return CGRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
+            frame = CGRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
         case .bottom:
-            return CGRect(x: visible.midX - size.width / 2, y: visible.minY, width: size.width, height: size.height)
+            frame = CGRect(x: offset.map { visible.minX + $0.x } ?? visible.midX - size.width / 2, y: visible.minY, width: size.width, height: size.height)
+        case .top:
+            frame = CGRect(x: offset.map { visible.minX + $0.x } ?? visible.maxX - size.width, y: visible.maxY - size.height, width: size.width, height: size.height)
         case .right:
-            let y = saved?.y ?? visible.midY - size.height / 2
-            return DeckPanel.clamp(CGRect(x: visible.maxX - size.width, y: y, width: size.width, height: size.height), to: visible)
-        case .topRight:
-            return CGRect(x: visible.maxX - size.width, y: visible.maxY - size.height, width: size.width, height: size.height)
+            frame = CGRect(x: visible.maxX - size.width, y: offset.map { visible.minY + $0.y } ?? visible.midY - size.height / 2, width: size.width, height: size.height)
         case .free:
-            return DeckPanel.clamp(CGRect(origin: saved ?? visible.origin, size: size), to: visible)
+            frame = CGRect(x: visible.minX + (offset?.x ?? 0), y: visible.minY + (offset?.y ?? 0), width: size.width, height: size.height)
         }
+        // The notch's skin sits over the menu bar; the others keep their shell on the display.
+        if layout.placement.anchor != .notch { frame = DeckPanel.clamp(frame, keeping: layout.hit.first, to: visible) }
+        placedDisplay = Displays.id(of: screen)
+        panel.edgeBounds = visible
+        panel.setFrame(frame, display: true)
     }
 
+    /// Keeps where the skin was dropped: on the display under its shell (free) or its own (along an edge).
     private func skinDragEnded() {
-        guard skin != .deck else { return }
-        SkinPositions.store(panel.frame.origin, for: skin)
+        guard skin != .deck, let layout else { return }
+        var screen = currentScreen()
+        if layout.placement.anchor == .free, let shell = layout.hit.first {
+            let centre = CGPoint(x: panel.frame.minX + shell.midX, y: panel.frame.maxY - shell.midY)
+            screen = NSScreen.screens.first { $0.frame.contains(centre) } ?? screen
+        }
+        guard let screen else { return }
+        if layout.placement.anchor == .top { turnRound(layout, on: screen) }
+        placedDisplay = Displays.id(of: screen)
+        panel.edgeBounds = screen.visibleFrame
+        let visible = screen.visibleFrame
+        SkinPlace(display: placedDisplay, offset: CGPoint(x: panel.frame.minX - visible.minX, y: panel.frame.minY - visible.minY)).store(for: skin)
     }
 
-    // MARK: - Click-through
+    /// The Pills grow away from the screen edge they're nearer: dropped past the middle, they turn round (the page
+    /// pins them to the window's other side) and the window moves so they stay where they were dropped.
+    private func turnRound(_ layout: SkinLayout, on screen: NSScreen) {
+        guard let shell = layout.hit.first else { return }
+        let width = layout.placement.size.width
+        let pinnedRight = width - shell.maxX <= shell.minX
+        let shellX = panel.frame.minX + shell.minX
+        let wantsRight = shellX + shell.width / 2 > screen.visibleFrame.midX
+        guard wantsRight != pinnedRight else { return }
+        let inset = pinnedRight ? width - shell.maxX : shell.minX
+        let x = wantsRight ? shellX + shell.width + inset - width : shellX - inset
+        callNative("setAlign", wantsRight ? "right" : "left")
+        panel.setFrameOrigin(CGPoint(x: x, y: panel.frame.minY))
+    }
 
-    /// Polls while a skin other than the deck is on screen; stopped for the deck and while hidden.
-    private func updateClickThrough() {
-        let wanted = skin != .deck && panel.isVisible
-        if wanted, clickThroughTimer == nil {
+    /// Moves the current skin, or the deck, to display `id`; a skin keeps it as its own.
+    func moveToDisplay(_ id: String) {
+        guard let screen = Displays.screen(id: id) else { return }
+        if let layout {
+            var place = SkinPlace.of(skin)
+            place.display = id
+            place.store(for: skin)
+            position(layout, fallback: screen)
+            return
+        }
+        // The deck keeps its distance from the top-left of the screen.
+        let from = (panel.screen ?? screen).visibleFrame
+        let to = screen.visibleFrame
+        let frame = panel.frame
+        let moved = CGRect(x: to.minX + frame.minX - from.minX, y: to.maxY - (from.maxY - frame.maxY) - frame.height, width: frame.width, height: frame.height)
+        // windowDidMove saves it.
+        panel.setFrame(DeckPanel.clamp(moved, to: to), display: true)
+    }
+
+    /// The displays to choose from for what's showing (empty with one display).
+    var displayChoices: [DisplayChoice] {
+        Displays.choices(current: currentScreen())
+    }
+
+    func setOpacity(_ value: CGFloat) {
+        opacity = value
+        PanelOpacity.store(value)
+        updatePointerTracking()
+        fade(toFull: panel.isVisible && pointerIsOver())
+    }
+
+    // MARK: - Pointer: click-through and hover
+
+    /// Polls while the panel is visible and a skin shows or the panel is see-through; stopped otherwise.
+    private func updatePointerTracking() {
+        let wanted = panel.isVisible && (skin != .deck || opacity < 1)
+        if wanted, pointerTimer == nil {
             let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.trackPointer() }
             }
             // .common: keep tracking during menus and drags.
             RunLoop.main.add(timer, forMode: .common)
-            clickThroughTimer = timer
+            pointerTimer = timer
             trackPointer()
-        } else if !wanted, let timer = clickThroughTimer {
+        } else if !wanted, let timer = pointerTimer {
             timer.invalidate()
-            clickThroughTimer = nil
+            pointerTimer = nil
+            feedPointer(nil)
         }
     }
 
-    /// The window takes the mouse only while the pointer is over one of the skin's hit rects.
-    private func trackPointer() {
-        guard let layout else { return }
+    /// Where the page last heard the pointer is (window points, top-left origin), nil: outside the window.
+    private var fedPointer: CGPoint?
+
+    /// Tells the page where the pointer is while a skin shows, whenever it moves inside the window, and once when it
+    /// leaves: WebKit follows the pointer only while the panel is the key window, so a skin hovers itself from this.
+    private func feedPointer(_ mouse: CGPoint?) {
+        let frame = panel.frame
+        let point = mouse.flatMap { mouse in
+            layout != nil && frame.contains(mouse) ? CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y) : nil
+        }
+        guard point != fedPointer else { return }
+        fedPointer = point
+        let arguments = point.map { "\($0.x), \($0.y)" } ?? "null"
+        webView.evaluateJavaScript("window.pocketDeckNative?.pointer(\(arguments));", completionHandler: nil)
+    }
+
+    /// Whether the pointer is on the panel: the deck's window, or one of a skin's hit rects.
+    private func pointerIsOver() -> Bool {
         let mouse = NSEvent.mouseLocation
         let frame = panel.frame
+        guard let layout else { return frame.contains(mouse) }
         let point = CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
-        let ignore = !layout.hit.contains { $0.contains(point) }
+        return layout.hit.contains { $0.contains(point) }
+    }
+
+    /// The panel is fully opaque while the pointer is on it, or a press that began on it lasts. A skin's window
+    /// takes the mouse only while the pointer is over one of its hit rects.
+    private func trackPointer() {
+        let over = pointerIsOver()
+        let pressing = NSEvent.pressedMouseButtons != 0 && !panel.ignoresMouseEvents
+        fade(toFull: over || menuOpen || (pressing && skin != .deck))
+        feedPointer(NSEvent.mouseLocation)
+        guard layout != nil else { return }
+        let ignore = !over
         guard ignore != panel.ignoresMouseEvents else { return }
+        let mouse = NSEvent.mouseLocation
         if ignore {
             // A press that began on the skin keeps its events until released (a drag that strays outside).
-            guard NSEvent.pressedMouseButtons == 0 else { return }
+            guard !pressing else { return }
             // The page sees the pointer leave first; once the window ignores the mouse it gets no more events,
             // and its hover state would stick.
-            sendPointer(at: mouse, leftWindow: !frame.contains(mouse))
+            sendPointer(at: mouse, leftWindow: !panel.frame.contains(mouse))
             panel.ignoresMouseEvents = true
         } else {
             panel.ignoresMouseEvents = false
@@ -579,6 +786,18 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
             sendPointer(at: mouse, leftWindow: false)
         }
     }
+
+    private func fade(toFull full: Bool) {
+        let target = full ? 1 : opacity
+        guard target != shownAlpha else { return }
+        shownAlpha = target
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = full ? 0.12 : 0.3
+            panel.animator().alphaValue = target
+        }
+    }
+
+    // MARK: - Pointer events
 
     /// Tells the web view where the pointer is: a move inside the window, or an exit when it has left it.
     private func sendPointer(at mouse: CGPoint, leftWindow: Bool) {
@@ -607,7 +826,7 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         var current: Bool
     }
 
-    /// The skins' right-click menu, at the pointer: profiles, skins, Hide.
+    /// The skins' right-click menu, at the pointer: profiles, skins, opacity, display, Hide.
     private func popUpMenu(skin current: Skin, profiles: [MenuProfile]) {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -621,10 +840,27 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         if !profiles.isEmpty { menu.addItem(.separator()) }
         Skin.menuItems(checking: current, target: self, action: #selector(pickSkin(_:))).forEach(menu.addItem)
         menu.addItem(.separator())
+        menu.addItem(submenuItem("Opacity", PanelOpacity.menuItems(checking: opacity, target: self, action: #selector(pickOpacity(_:)))))
+        let displays = displayChoices
+        if !displays.isEmpty {
+            menu.addItem(submenuItem("Display", Displays.menuItems(displays, target: self, action: #selector(pickDisplay(_:)))))
+        }
+        menu.addItem(.separator())
         let hideItem = NSMenuItem(title: "Hide Pocket Deck", action: #selector(hideFromMenu), keyEquivalent: "")
         hideItem.target = self
         menu.addItem(hideItem)
+        menuOpen = true
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        menuOpen = false
+    }
+
+    private func submenuItem(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: title)
+        submenu.autoenablesItems = false
+        items.forEach(submenu.addItem)
+        item.submenu = submenu
+        return item
     }
 
     @objc private func pickProfile(_ item: NSMenuItem) {
@@ -635,6 +871,16 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     @objc private func pickSkin(_ item: NSMenuItem) {
         guard let name = item.representedObject as? String, let skin = Skin(rawValue: name) else { return }
         requestSkin(skin)
+    }
+
+    @objc private func pickOpacity(_ item: NSMenuItem) {
+        guard let value = item.representedObject as? CGFloat else { return }
+        setOpacity(value)
+    }
+
+    @objc private func pickDisplay(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        moveToDisplay(id)
     }
 
     @objc private func hideFromMenu() {
@@ -679,7 +925,8 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
 
     @objc private func screensChanged() {
         if let layout {
-            panel.setFrame(frame(for: layout.placement), display: true)
+            // Back on its own display once that's connected again; meanwhile where it is, else on the main one.
+            position(layout, fallback: currentScreen() ?? NSScreen.main)
             return
         }
         let screen = panel.screen ?? NSScreen.main

@@ -4,6 +4,7 @@
 // tells the app where the shell, its glass and its clickable parts are.
 
 import type { DialView, Glance, GlanceIcon, KeyTitle, KeyView, Snapshot, Tone } from "../host/messages.ts";
+import { feedbackParts, renderFeedback, type FeedbackParts } from "./strip.ts";
 
 export type Skin = "deck" | "island" | "dock" | "rail" | "pills" | "halo" | "mini";
 export const SKINS: readonly Skin[] = ["deck", "island", "dock", "rail", "pills", "halo", "mini"];
@@ -22,7 +23,10 @@ export function canRotate(dial: DialView): boolean {
 }
 
 export type Rect = { x: number; y: number; width: number; height: number };
-export type Anchor = "notch" | "bottom" | "right" | "topRight" | "free";
+/** Where the app keeps a skin: `top` is under the menu bar, `bottom` above the Dock; skins on an edge slide along it. */
+export type Anchor = "notch" | "bottom" | "right" | "top" | "free";
+/** Which side of its window a skin is pinned to, growing away from it: the app turns the Pills round past the middle. */
+export type Align = "left" | "right";
 export type SkinLayout = { skin: Exclude<Skin, "deck">; anchor: Anchor; width: number; height: number; glass: (Rect & { radius: number }) | null; hit: Rect[] };
 
 /** What the skins need from the panel: input goes through the same paths as the deck's own controls. */
@@ -39,6 +43,8 @@ export type SkinHost = {
   dragRegions(rects: Rect[]): void;
   menu(): void;
   useAnyway(): void;
+  /** The side the current skin is pinned to, when it has been turned round. */
+  align(): Align | undefined;
 };
 
 /** What the panel shows instead of the deck: resting, connecting, unreachable. `action` offers "use anyway". */
@@ -50,6 +56,8 @@ type Shown = Glance & { picture?: string; face?: KeyView; blank?: boolean };
 const URGENCY: readonly Tone[] = ["blocked", "error", "done", "working", "actions", "info", "idle", "off", "empty"];
 const LOUD: readonly Tone[] = ["blocked", "error", "done"];
 const QUIET: readonly Tone[] = ["idle", "empty", "off", "info", "actions"];
+/** Text with something to read: a letter or a digit, not a placeholder ("--", "…"). */
+const READABLE = /[\p{L}\p{N}]/u;
 
 function shownOf(key: KeyView | undefined, index: number): Shown {
   if (key?.glance) return key.glance;
@@ -150,13 +158,39 @@ function mark(shown: Shown): Element {
   return el("span", "glyph", shown.glyph);
 }
 
-/** A key as a coloured tile with its mark; with `faces`, a key no glance describes shows its face instead. */
-function fillTile(tile: HTMLElement, shown: Shown, faces = false): void {
+/**
+ * A key as a coloured tile with its mark. With `faces`, a key no glance describes shows its face instead; with
+ * `labels`, a tile big enough to read (the Dock's) has its name over the mark and its state under it, as the deck's
+ * own keys put them.
+ */
+function fillTile(tile: HTMLElement, shown: Shown, { faces = false, labels = false } = {}): void {
   toned(tile, shown);
   tile.classList.toggle("blank", shown.blank === true);
   const face = faces ? shown.face : undefined;
   tile.classList.toggle("has-face", face !== undefined);
-  tile.replaceChildren(face ? faceOf(face) : mark(shown));
+  const labelled = labels && !face && !shown.blank;
+  tile.classList.toggle("labelled", labelled);
+  if (face) tile.replaceChildren(faceOf(face));
+  else if (labelled) tile.replaceChildren(el("span", "name", shown.title), mark(shown), el("span", "state", shown.state));
+  else tile.replaceChildren(mark(shown));
+}
+
+/**
+ * A key as a cell shaped as on the deck (the Island's, the Pills' panel): a key a glance describes shows its tag, title
+ * and state, its icon in the corner; another plugin's (or Stream Deck's own) looks as it does on the deck.
+ */
+function fillCell(cell: HTMLElement, key: Shown): void {
+  toned(cell, key);
+  cell.classList.toggle("blank", key.blank === true);
+  cell.classList.toggle("has-face", key.face !== undefined);
+  cell.title = key.face ? [key.tag, key.title].filter(Boolean).join(" · ") : "";
+  cell.classList.toggle("has-icon", key.icon !== undefined);
+  if (key.face) {
+    cell.replaceChildren(faceOf(key.face));
+    return;
+  }
+  cell.replaceChildren(el("span", "tag", key.tag), el("span", "title", key.title), el("span", "state", key.state));
+  if (key.icon) cell.append(mark(key));
 }
 
 /** A key as Stream Deck draws it, as on the deck: its picture, and its title over it. */
@@ -222,6 +256,8 @@ type Built = {
   glass?: HTMLElement;
   /** Areas that drag the window. */
   drag?(): Element[];
+  /** Draws the dials again in place: a skin that shows their strip as the deck does (the Dock). */
+  dials?(): void;
 };
 
 export function createSkins(root: HTMLElement, host: SkinHost) {
@@ -253,16 +289,22 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
 
   /**
    * A dial's part of the status line: its glance, else what it shows on the strip. That's "title value" for
-   * Stream Deck's layouts; for a plugin's own layout, its text items in order, leaving out the title (often a
-   * label or a date: World Clock's line is "11:24 AM Los Angeles"), or just the title when it's all there is.
+   * Stream Deck's layouts; for a plugin's own layout, its text items in order ("ZZ Top – Gimme All Your Lovin'",
+   * "Wed, 9 Dec – 11:24 AM – Los Angeles"), leaving out a title that only names the action ("Forecast") and
+   * placeholders with nothing to read ("--", Weather's before it has a place), or just the title when that's all.
+   * Dials are told apart by " · " in the status line, so a dial's parts take " – ".
    */
   function dialLine(dial: DialView): string {
     if (dial.glance?.line) return dial.glance.line;
     const title = dial.feedback?.title;
     const own = dial.feedback?.items;
     if (!own) return [title, dial.feedback?.value].filter(Boolean).join(" ");
-    const texts = own.filter((item) => item.type === "text" && item.key !== "title" && !item.hidden && item.value !== undefined && item.value !== "");
-    return texts.map((item) => String(item.value)).join(" ") || (title ?? "");
+    const texts = own.flatMap((item) => {
+      if (item.type !== "text" || item.hidden || item.value === undefined) return [];
+      const text = String(item.value);
+      return READABLE.test(text) && !(item.key === "title" && text === dial.name) ? [text] : [];
+    });
+    return texts.join(" – ") || (title ?? "");
   }
 
   /** The deck's name; click to pick a deck (and a skin) from the menu. A dot when another deck has something waiting. */
@@ -286,27 +328,132 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     return line;
   }
 
-  /** The dials, named by what turning (else pressing) them does: ‹ › at the ends turn them (hold to keep turning) and
-   * the middle presses them; scrolling or dragging sideways turns them too. */
+  /** What a dial does, for its control's tooltip. */
+  function dialTitle(dial: DialView): string {
+    return [dial.trigger.rotate && `‹ ›, scroll or drag sideways: ${dial.trigger.rotate}`, dial.trigger.push && `Click: ${dial.trigger.push}`].filter(Boolean).join(" · ");
+  }
+
+  /** ‹ and › to turn a dial a tick, holding to keep turning. */
+  function steps(): [HTMLElement, HTMLElement] {
+    const less = el("span", "step", "‹");
+    less.dataset.step = "-1";
+    const more = el("span", "step", "›");
+    more.dataset.step = "1";
+    return [less, more];
+  }
+
+  /** A dial's chip, named by what turning (else pressing) it does: ‹ › at the ends turn it (hold to keep turning) and
+   * the middle presses it; scrolling or dragging sideways turns it too. */
+  function dialChip(dial: DialView, index: number): HTMLElement {
+    const name = dial.trigger.rotate ?? dial.trigger.push ?? dial.name ?? `Dial ${index + 1}`;
+    const chip = el("button", "chip");
+    chip.dataset.dial = String(index);
+    chip.title = dialTitle(dial);
+    const label = el("span", "name", name);
+    if (canRotate(dial)) {
+      const [less, more] = steps();
+      chip.append(less, label, more);
+    } else chip.append(label);
+    return chip;
+  }
+
+  /**
+   * The dials' quarters of the strip as the deck shows them: each present dial's canvas or its layout's items, and a
+   * control as a chip is (scroll or drag sideways to turn it, ‹ › on hover, click to press it). Placed by the skin;
+   * `draw` redraws them in place.
+   */
+  function dialQuarters(): { quarters: Map<number, HTMLElement>; draw(): void } {
+    const quarters = new Map<number, HTMLElement>();
+    const parts: Array<{ index: number; image: HTMLImageElement; feedback: FeedbackParts }> = [];
+    (snapshot?.dials ?? []).forEach((dial, index) => {
+      if (!dial.present) return;
+      const quarter = el("div", "quarter");
+      quarter.dataset.dial = String(index);
+      quarter.title = dialTitle(dial);
+      const image = el("img");
+      image.alt = "";
+      const feedback = feedbackParts();
+      quarter.append(image, feedback.box);
+      if (canRotate(dial)) quarter.append(...steps());
+      quarters.set(index, quarter);
+      parts.push({ index, image, feedback });
+    });
+    const draw = () => {
+      for (const { index, image, feedback } of parts) {
+        const dial = snapshot?.dials[index];
+        const source = dial?.canvas ?? "";
+        if (image.getAttribute("src") !== source) image.src = source;
+        image.style.visibility = source ? "visible" : "hidden";
+        renderFeedback(feedback, dial?.canvas ? undefined : dial?.feedback);
+      }
+    };
+    draw();
+    return { quarters, draw };
+  }
+
+  /** The dials as a row of chips. */
   function dialChips(className: string): HTMLElement {
     const row = el("div", className);
-    (snapshot?.dials ?? []).forEach((dial: DialView, index) => {
-      if (!dial.present) return;
-      const name = dial.trigger.rotate ?? dial.trigger.push ?? dial.name ?? `Dial ${index + 1}`;
-      const chip = el("button", "chip");
-      chip.dataset.dial = String(index);
-      chip.title = [dial.trigger.rotate && `‹ ›, scroll or drag sideways: ${dial.trigger.rotate}`, dial.trigger.push && `Click: ${dial.trigger.push}`].filter(Boolean).join(" · ");
-      const label = el("span", "name", name);
-      if (canRotate(dial)) {
-        const less = el("span", "step", "‹");
-        less.dataset.step = "-1";
-        const more = el("span", "step", "›");
-        more.dataset.step = "1";
-        chip.append(less, label, more);
-      } else chip.append(label);
-      row.append(chip);
+    (snapshot?.dials ?? []).forEach((dial, index) => {
+      if (dial.present) row.append(dialChip(dial, index));
     });
     return row;
+  }
+
+  /**
+   * The dials as columns, as on the deck: what each one's part of the strip shows, over its chip, rolling when it's
+   * wider than its column. While resting, the note runs across them all.
+   */
+  function dialColumns(className: string): HTMLElement {
+    const grid = el("div", className);
+    const present = (snapshot?.dials ?? []).flatMap((dial, index) => (dial.present ? [{ dial, index }] : []));
+    grid.style.gridTemplateColumns = `repeat(${Math.max(present.length, 1)}, minmax(0, 1fr))`;
+    // The columns drawn before these are gone: only these are measured from now on.
+    rolling.disconnect();
+    if (note) {
+      const line = statusLine("lcd");
+      line.style.gridColumn = "1 / -1";
+      grid.append(line);
+    } else {
+      for (const { dial, index } of present) {
+        const lcd = el("div", "lcd");
+        lcd.append(el("span", "", dialLine(dial)));
+        lcd.dataset.dialLine = String(index);
+        grid.append(lcd);
+        rolling.observe(lcd);
+      }
+    }
+    for (const { dial, index } of present) grid.append(dialChip(dial, index));
+    return grid;
+  }
+
+  /** Display text wider than its column rolls to its end and back, at a reading pace; text that fits stands still. */
+  const ROLL_PX_PER_S = 28;
+  function roll(lcd: Element): void {
+    const text = lcd.firstElementChild;
+    if (!(lcd instanceof HTMLElement) || !(text instanceof HTMLElement)) return;
+    const overflow = text.scrollWidth - lcd.clientWidth;
+    const rolls = overflow > 1;
+    lcd.classList.toggle("rolling", rolls);
+    if (!rolls) return;
+    lcd.style.setProperty("--roll", `${-overflow}px`);
+    // The ends hold for a while (the keyframes' first and last 15%), the rest moves at reading pace.
+    lcd.style.setProperty("--roll-time", `${(overflow / ROLL_PX_PER_S / 0.7).toFixed(2)}s`);
+  }
+  /** Columns change width as the Island opens and closes: measured again whenever they do. */
+  const rolling = new ResizeObserver((entries) => {
+    for (const entry of entries) roll(entry.target);
+  });
+
+  /** A gear for the menu (decks, skins, opacity, display); a dot on it when another deck has something waiting. */
+  function menuButton(): HTMLElement {
+    const button = el("button", "menu");
+    button.title = "Decks, skins, opacity";
+    const teeth = Array.from({ length: 8 }, (_, index) => `<rect x="7" y=".6" width="2" height="3.2" rx=".6" transform="rotate(${index * 45} 8 8)"/>`).join("");
+    button.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g fill="currentColor">${teeth}</g><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></svg>`;
+    if (otherAttention()) button.append(el("span", "elsewhere"));
+    button.addEventListener("click", () => host.menu());
+    return button;
   }
 
   // ---- A. Island: one line at the notch with the key that matters most; opens into labelled cells.
@@ -325,29 +472,27 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       shell,
       anchor: "notch",
       radius: null,
-      envelope: { width: 540, height: 280 },
+      envelope: { width: 540, height: 320 },
       key(index) {
-        const key = shown(index);
-        const cell = cells[index];
-        toned(cell, key);
-        cell.classList.toggle("blank", key.blank === true);
-        cell.classList.toggle("has-icon", Boolean(key.icon || key.picture));
-        // A picture is a key's content when no glance describes it: it gets the cell's height.
-        cell.classList.toggle("has-picture", Boolean(key.picture && !key.icon));
-        cell.replaceChildren(el("span", "tag", key.tag), el("span", "title", key.title), el("span", "state", key.state));
-        if (key.icon || key.picture) cell.append(mark(key));
+        fillCell(cells[index], shown(index));
       },
       refresh() {
         const top = ordered().find(({ shown }) => !shown.summary);
         const dots = el("span", "dots");
-        for (const { shown } of all()) dots.append(toned(el("i", shown.blank ? "blank" : ""), shown));
+        // One dot per key, the deck's two rows apart (the stylesheet). Every key that needs you blinks, its summary
+        // (Rex Deck's Inbox) too: only counting leaves summaries out, not to count twice.
+        for (const { shown } of all()) {
+          const dot = toned(el("i", shown.blank ? "blank" : ""), shown);
+          if (!shown.blank && LOUD.includes(shown.tone)) dot.classList.add("blink");
+          dots.append(dot);
+        }
         const quiet = !top || QUIET.includes(top.shown.tone);
         // The glyph leads the name, unless it only repeats the state ("34%  X1C  34%").
         const lead = top && top.shown.glyph && top.shown.glyph !== top.shown.state ? `${top.shown.glyph}  ` : "";
         const headline = note ? el("span", "headline", note.text) : quiet ? el("span", "headline", profile()?.title ?? "") : toned(el("span", "headline", `${lead}${top.shown.title}`), top.shown);
         const state = el("span", "state", note ? "" : quiet ? "ALL CLEAR" : top.shown.state);
         line.replaceChildren(headline, state, dots);
-        foot.replaceChildren(deckName(), statusLine("status"), dialChips("chips"));
+        foot.replaceChildren(dialColumns("dials"), menuButton());
       }
     };
   }
@@ -356,7 +501,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   // pointer's distance from where the key rests (not from where it has moved to, which would chase itself); the
   // keys spread apart by the room the growing ones take, around the pointer, so the spot under it stays put; and
   // the glass bar stretches to the new ends.
-  const DOCK = { tile: 42, gain: 1.25, reach: 110 };
+  // Tiles big enough to label (56): they magnify less than the macOS Dock's, to about the same height (95).
+  const DOCK = { tile: 56, gain: 0.7, reach: 146 };
   /** Arriving at the bar, the magnification grows from nothing over this long; leaving, the keys settle over the next. */
   const DOCK_EASE_IN_MS = 180;
   const DOCK_SETTLE_MS = 220;
@@ -388,6 +534,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
         slot.append(tile);
         return { slot, tile, index };
       });
+    // The line between the keys and the status also drags the Dock along the bottom of the screen.
     const sep = el("span", "sep");
     const status = el("div", "status");
     const bubble = el("div", "bubble");
@@ -450,8 +597,9 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     };
     dockHover.redraw = magnify;
     // Then the keys follow the pointer directly; leaving, a transition settles them, and coming back mid-way grows
-    // from about where they are.
-    shell.addEventListener("pointerenter", (event) => {
+    // from about where they are. On the separator or the dials' strip they rest: the Dock magnifies keys only.
+    const onKeys = (event: PointerEvent) => !document.elementFromPoint(event.clientX, event.clientY)?.closest(".sep, .status");
+    const arrive = (event: PointerEvent) => {
       dockHover.pointer = event.clientX - row.getBoundingClientRect().left;
       if (dockHover.inside) {
         // Rebuilt under the pointer: carry on as before.
@@ -464,12 +612,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       dockHover.arrived = now - Math.max(0, 1 - (now - dockHover.left) / DOCK_SETTLE_MS) * DOCK_EASE_IN_MS;
       cancelAnimationFrame(dockHover.frame);
       growDock();
-    });
-    shell.addEventListener("pointermove", (event) => {
-      dockHover.pointer = event.clientX - row.getBoundingClientRect().left;
-      magnify(dockHover.pointer);
-    });
-    shell.addEventListener("pointerleave", () => {
+    };
+    const settle = () => {
       leaveDock();
       shell.classList.add("settling");
       for (const { tile } of slots) tile.style.transform = "";
@@ -477,9 +621,29 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       bar.style.left = bar.style.right = "";
       named = null;
       bubble.classList.remove("on");
+    };
+    shell.addEventListener("pointerenter", (event) => {
+      if (onKeys(event)) arrive(event);
+    });
+    shell.addEventListener("pointermove", (event) => {
+      if (!onKeys(event)) {
+        if (dockHover.inside) settle();
+        return;
+      }
+      if (!dockHover.inside) {
+        arrive(event);
+        return;
+      }
+      dockHover.pointer = event.clientX - row.getBoundingClientRect().left;
+      magnify(dockHover.pointer);
+    });
+    shell.addEventListener("pointerleave", () => {
+      if (dockHover.inside) settle();
     });
     // Built while the pointer is on the Dock: magnified where it is, once in the page and before it's painted.
     if (dockHover.inside) queueMicrotask(() => shell.isConnected && magnify(dockHover.pointer));
+    // The dials as on the deck; while resting, the note instead. The gear shows on hover.
+    let drawDials: (() => void) | undefined;
     return {
       shell,
       anchor: "bottom",
@@ -488,58 +652,77 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       envelope: { width: 0, height: 0 },
       key(index) {
         const slot = slots.find((candidate) => candidate.index === index);
-        if (slot) fillTile(slot.tile, shown(index), true);
+        if (slot) fillTile(slot.tile, shown(index), { faces: true, labels: true });
       },
       refresh() {
-        status.replaceChildren(deckName(), statusLine("line"), dialChips("chips"));
+        if (note) {
+          drawDials = undefined;
+          status.replaceChildren(statusLine("line"), menuButton());
+          return;
+        }
+        const { quarters, draw } = dialQuarters();
+        drawDials = draw;
+        const strip = el("div", "lcdstrip");
+        strip.append(...quarters.values());
+        status.replaceChildren(strip, menuButton());
       },
-      extraHit: () => [rectOf(bar), ...slots.map(({ tile }) => rectOf(tile))]
+      dials: () => drawDials?.(),
+      extraHit: () => [rectOf(bar), ...slots.map(({ tile }) => rectOf(tile))],
+      drag: () => [sep]
     };
   }
 
-  // ---- C. Rail: a list on the screen's edge; every key a readable line that opens its detail.
+  // ---- C. Rail: the deck turned on its side at the screen's edge. Each row is one of the deck's columns: its top key,
+  // its bottom key and its dial's quarter of the strip. Pointing at a key names it in full, beside the Rail.
   function rail(): Built {
     const shell = el("div", "shell glass");
     const head = el("div", "head");
     const grip = el("span", "grip");
     const count = el("span", "count");
-    const rows = all()
-      .filter(({ shown }) => !shown.blank)
-      .map(({ index }) => {
-        const row = el("div", "row");
-        row.dataset.key = String(index);
-        const tile = el("div", "tile");
-        const title = el("span", "title");
-        const state = el("span", "state");
-        const detail = el("span", "detail");
-        const detailText = el("span");
-        detail.append(detailText);
-        row.append(tile, title, state, detail);
-        return { index, row, tile, title, state, detailText };
-      });
-    const foot = el("div", "foot");
-    shell.append(head, ...rows.map(({ row }) => row), foot);
+    const grid = el("div", "grid");
+    const tiles = Array.from({ length: 8 }, (_, index) => tileFor(index));
+    const dialCells = Array.from({ length: 4 }, () => el("div", "dialcell"));
+    for (let column = 0; column < 4; column += 1) grid.append(tiles[column], tiles[column + 4], dialCells[column]);
+    const bubble = el("div", "bubble");
+    shell.append(head, grid, bubble);
+    // The key under the pointer, named in full beside the Rail, level with the key.
+    grid.addEventListener("pointerover", (event) => {
+      const tile = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-key]") : null;
+      const key = tile ? shown(Number(tile.dataset.key)) : undefined;
+      if (!tile || !key || key.blank) {
+        bubble.classList.remove("on");
+        return;
+      }
+      toned(bubble, key);
+      bubble.replaceChildren(el("b", "", key.title), [key.state, key.detail].filter(Boolean).map((part) => ` · ${part}`).join(""));
+      bubble.style.top = `${tile.offsetTop + tile.offsetHeight / 2}px`;
+      bubble.classList.add("on");
+    });
+    grid.addEventListener("pointerleave", () => bubble.classList.remove("on"));
+    let drawDials: (() => void) | undefined;
     return {
       shell,
       anchor: "right",
       radius: () => 16,
       envelope: { width: 0, height: 0 },
       key(index) {
-        const parts = rows.find((candidate) => candidate.index === index);
-        if (!parts) return;
-        const key = shown(index);
-        toned(parts.row, key);
-        fillTile(parts.tile, key);
-        parts.title.textContent = key.title;
-        parts.state.textContent = key.state;
-        parts.detailText.textContent = key.detail ?? "";
+        fillTile(tiles[index], shown(index), { faces: true, labels: true });
       },
       refresh() {
         const need = waiting();
-        count.textContent = note ? "" : need ? `${need} NEED YOU` : "ALL CLEAR";
-        head.replaceChildren(deckName(), grip, count);
-        foot.replaceChildren(statusLine("status"), dialChips("chips"));
+        count.textContent = need ? `${need} NEED YOU` : "ALL CLEAR";
+        // While resting, the note takes the count's place.
+        head.replaceChildren(grip, note ? statusLine("count") : count, menuButton());
+        const { quarters, draw } = dialQuarters();
+        drawDials = draw;
+        dialCells.forEach((cell, index) => {
+          const quarter = quarters.get(index);
+          if (quarter) cell.replaceChildren(quarter);
+          else cell.replaceChildren();
+          cell.classList.toggle("absent", !quarter);
+        });
       },
+      dials: () => drawDials?.(),
       drag: () => [grip]
     };
   }
@@ -547,31 +730,64 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
   // ---- D. Pills: what needs you, as words; every other key a dot that spells itself out when you point.
   function pills(): Built {
     const shell = el("div", "shell glass");
+    // The line under the menu bar: the deck's keys in its two rows, the ones that need you by name and blinking.
+    const row = el("div", "row");
+    // Drags them along the menu bar; at the end nearer the screen's edge.
+    const grip = el("span", "grip");
+    grip.title = "Drag along the menu bar";
+    // Pointing at them opens the deck under them: its keys as cells, its dials' strip, the gear.
+    const panel = el("div", "opened");
+    const grid = el("div", "grid");
+    const cells = Array.from({ length: 8 }, (_, index) => {
+      const cell = tileFor(index, "cell");
+      grid.append(cell);
+      return cell;
+    });
+    const foot = el("div", "foot");
+    panel.append(grid, foot);
+    shell.append(row, panel);
+    let drawDials: (() => void) | undefined;
+    const line = () => {
+      if (note) {
+        row.replaceChildren(grip, el("span", `pill note${note.action ? " action" : ""}`, note.text));
+        if (note.action) row.lastElementChild?.addEventListener("click", () => host.useAnyway());
+        return;
+      }
+      row.replaceChildren(
+        grip,
+        ...all().map(({ index, shown }) => {
+          const item = tileFor(index, loud(shown) ? "pill" : shown.blank ? "dot blank" : "dot");
+          toned(item, shown);
+          if (loud(shown)) item.append(el("span", "glyph", shown.glyph), shown.title);
+          // Every key that needs you blinks, its summary too (Rex Deck's Inbox), as the Island's dots do.
+          if (!shown.blank && LOUD.includes(shown.tone)) item.classList.add("blink");
+          // The deck's first row, then its second.
+          if (index === 3) item.classList.add("rowend");
+          item.title = [shown.title, shown.state, shown.detail].filter(Boolean).join(" · ");
+          return item;
+        })
+      );
+    };
     return {
       shell,
-      anchor: "topRight",
-      radius: (box) => box.height / 2,
-      envelope: { width: 980, height: 52 },
-      key() {
-        this.refresh();
+      anchor: "top",
+      // A pill while it's a line; a panel's corners once open.
+      radius: (box) => Math.min(box.height / 2, 16),
+      envelope: { width: 980, height: 320 },
+      key(index) {
+        fillCell(cells[index], shown(index));
+        line();
       },
       refresh() {
-        if (note) {
-          shell.replaceChildren(el("span", `pill note${note.action ? " action" : ""}`, note.text));
-          if (note.action) shell.firstElementChild?.addEventListener("click", () => host.useAnyway());
-          return;
-        }
-        shell.replaceChildren(
-          ...ordered().map(({ index, shown }) => {
-            const item = tileFor(index, loud(shown) ? "pill" : "dot");
-            toned(item, shown);
-            if (loud(shown)) item.append(el("span", "glyph", shown.glyph), shown.title);
-            else item.append(el("span", "name", shown.title));
-            item.title = [shown.title, shown.state, shown.detail].filter(Boolean).join(" · ");
-            return item;
-          })
-        );
-      }
+        line();
+        const { quarters, draw } = dialQuarters();
+        drawDials = draw;
+        const strip = el("div", "lcdstrip");
+        strip.append(...quarters.values());
+        foot.replaceChildren(strip, menuButton());
+      },
+      dials: () => drawDials?.(),
+      drag: () => [grip]
     };
   }
 
@@ -600,7 +816,9 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       path.dataset.key = String(index);
       path.addEventListener("pointerenter", () => {
         const key = shown(index);
-        if (key.blank) return;
+        // Already lifted (WebKit and the app's pointer both enter it): the lift isn't started again.
+        if (key.blank || (lift.classList.contains("on") && lift.dataset.key === String(index))) return;
+        lift.dataset.key = String(index);
         toned(label, key);
         label.replaceChildren(el("b", "", key.title), key.state ? ` · ${key.state}` : "");
         lift.setAttribute("d", path.getAttribute("d") ?? "");
@@ -684,7 +902,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     if (current.envelope.width && current.envelope.height) return;
     const box = current.shell.getBoundingClientRect();
     if (skin === "dock") current.envelope = { width: Math.ceil(box.width) + 260, height: 200 };
-    else if (skin === "rail") current.envelope = { width: Math.ceil(box.width) + 32, height: Math.ceil(box.height) + 64 };
+    // The Rail's bubble opens to its left, up to 240 wide.
+    else if (skin === "rail") current.envelope = { width: Math.ceil(box.width) + 272, height: Math.ceil(box.height) + 64 };
     else current.envelope = { width: Math.ceil(box.width) + 40, height: Math.ceil(box.height) + 40 };
   }
 
@@ -692,6 +911,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     if (!skin) return;
     built = BUILDERS[skin]();
     root.dataset.skin = skin;
+    alignRoot();
     // Room to lay out in before measuring: an absolutely placed shell shrinks to what its container leaves it.
     root.style.width = "1600px";
     root.style.height = "1000px";
@@ -704,6 +924,8 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     root.style.width = `${built.envelope.width}px`;
     root.style.height = `${built.envelope.height}px`;
     lastLayout = "";
+    // A rebuilt skin under the pointer is hovered at once, as WebKit's own hover would be.
+    if (pointer) hoverAt(pointer.x, pointer.y);
     report();
   }
 
@@ -832,7 +1054,65 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     host.menu();
   });
 
+  // ---- Hover, from the app. WebKit follows the pointer only in the key window, so while you work in another app
+  // nothing on a skin would answer the pointer (the Island wouldn't open). The app, which tracks the pointer anyway,
+  // tells the page where it is while a skin shows, and the page hovers itself: a `hover` class on everything under
+  // the pointer (the stylesheet takes it as :hover), and the pointer events the skins listen to. When WebKit follows
+  // the pointer too, both say the same: the handlers take a second enter or move at the same place as no change.
+  let pointer: { x: number; y: number } | null = null;
+  let hovered: Element[] = [];
+
+  function hoverAt(x: number, y: number): void {
+    const target = document.elementFromPoint(x, y);
+    const chain: Element[] = [];
+    for (let node = target; node && root.contains(node); node = node.parentElement) chain.push(node);
+    hover(chain, x, y);
+  }
+
+  /** Moves the hover to `chain` (the element under the pointer, then its ancestors up to the skins' root). */
+  function hover(chain: Element[], x: number, y: number): void {
+    const init = { clientX: x, clientY: y, pointerType: "mouse", isPrimary: true };
+    const target = chain[0];
+    const previous = hovered[0];
+    // A node a rebuild took out of the page just drops out: the skin that replaced it carries on (the Dock).
+    const left = hovered.filter((node) => !chain.includes(node) && node.isConnected);
+    const entered = chain.filter((node) => !hovered.includes(node)).reverse();
+    if (previous?.isConnected && previous !== target) previous.dispatchEvent(new PointerEvent("pointerout", { ...init, bubbles: true }));
+    for (const node of left) {
+      node.classList.remove("hover");
+      node.dispatchEvent(new PointerEvent("pointerleave", init));
+    }
+    if (target && target !== previous) target.dispatchEvent(new PointerEvent("pointerover", { ...init, bubbles: true }));
+    for (const node of entered) {
+      node.classList.add("hover");
+      node.dispatchEvent(new PointerEvent("pointerenter", init));
+    }
+    target?.dispatchEvent(new PointerEvent("pointermove", { ...init, bubbles: true }));
+    hovered = chain;
+  }
+
+  function alignRoot(): void {
+    const side = host.align();
+    if (side) root.dataset.align = side;
+    else delete root.dataset.align;
+  }
+
   return {
+    /**
+     * Where the app sees the pointer (window points, which are the skins' CSS pixels), or null once it has left
+     * the window.
+     */
+    pointer(x: number | null, y = 0): void {
+      pointer = x === null ? null : { x, y };
+      if (pointer) hoverAt(pointer.x, pointer.y);
+      else hover([], 0, 0);
+    },
+    /** The app turned the current skin round (`host.align` has changed): pinned to its window's other side. */
+    realign(): void {
+      if (!built) return;
+      alignRoot();
+      report();
+    },
     /** Shows `next` (or nothing, for the deck), drawn from the snapshot; rebuilt when the deck changes. */
     show(next: Skin, nextSnapshot: Snapshot | null, nextNote: Note | null): void {
       const target = next === "deck" ? null : next;
@@ -867,6 +1147,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     /** A dial changed: only the status line and the dials' names matter here. */
     dialChanged(): void {
       if (!built) return;
+      built.dials?.();
       if (dialNames() !== namesDrawn) {
         namesDrawn = dialNames();
         statusDrawn = statusText();
@@ -879,6 +1160,14 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       statusDrawn = text;
       // Only the words changed: rewritten in place, so a chip being pressed or dragged isn't replaced under the pointer.
       for (const line of root.querySelectorAll("[data-status-line]")) line.textContent = text;
+      for (const lcd of root.querySelectorAll<HTMLElement>("[data-dial-line]")) {
+        const dial = snapshot?.dials[Number(lcd.dataset.dialLine)];
+        const text = lcd.firstElementChild;
+        if (dial && text) {
+          text.textContent = dialLine(dial);
+          roll(lcd);
+        }
+      }
       report();
     },
     flash(index: number, kind: "alert" | "ok"): void {

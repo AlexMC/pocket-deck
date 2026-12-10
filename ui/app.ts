@@ -2,8 +2,9 @@
 // It connects to the station's host: on this Mac, or over Tailscale on the Mac with the Stream Deck.
 
 import { isObject, stringField } from "../host/guards.ts";
-import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialFeedback, type DialView, type HostMessage, type LayoutItem, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
-import { canRotate, createSkins, drawTitle, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
+import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialView, type HostMessage, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
+import { canRotate, createSkins, drawTitle, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Align, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
+import { feedbackParts, renderFeedback } from "./strip.ts";
 
 declare global {
   interface Window {
@@ -11,7 +12,7 @@ declare global {
     /** Injected by the app before the page loads. */
     pocketDeck?: unknown;
     /** Called by the app: its Skin menus and the skins' right-click menu. */
-    pocketDeckNative?: { setSkin(skin: string): void; setProfile(id: string): void };
+    pocketDeckNative?: { setSkin(skin: string): void; setProfile(id: string): void; setAlign(side: string): void; pointer(x: number | null, y?: number): void };
   }
 }
 
@@ -44,10 +45,11 @@ function readConfig(): Config {
 }
 
 /**
- * Each Mac's panel keeps its own skin, size, puck keys, scale (`zoom`, 0.5–1, applied by the app) and `glass`
- * (0 a solid case, 1 clear glass). The app stores them; a plain browser keeps them in localStorage.
+ * Each Mac's panel keeps its own skin, size, puck keys, scale (`zoom`, 0.5–1, applied by the app), `glass`
+ * (0 a solid case, 1 clear glass) and `align` (the side each skin the app has turned round is pinned to). The app
+ * stores them; a plain browser keeps them in localStorage.
  */
-type Preferences = { skin: Skin; size: Size; last: Exclude<Size, "puck">; puck: Record<string, number>; zoom: number; glass: number };
+type Preferences = { skin: Skin; size: Size; last: Exclude<Size, "puck">; puck: Record<string, number>; zoom: number; glass: number; align: Partial<Record<Skin, Align>> };
 const PREFERENCES_KEY = "pocketDeck.panel";
 const ZOOM = { min: 0.5, max: 1, step: 0.05, initial: 0.75 };
 const GLASS = 0.4;
@@ -63,13 +65,15 @@ function readPreferences(injected: unknown): Preferences {
   }
   const value = isObject(saved) ? saved : {};
   const puck = isObject(value.puck) ? value.puck : {};
+  const align = isObject(value.align) ? value.align : {};
   return {
     skin: SKINS.find((skin) => skin === value.skin) ?? "deck",
     size: SIZES.find((size) => size === value.size) ?? "full",
     last: value.last === "dash" || value.last === "keys" ? value.last : "full",
     puck: Object.fromEntries(Object.entries(puck).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
     zoom: clamp(typeof value.zoom === "number" ? value.zoom : ZOOM.initial, ZOOM.min, ZOOM.max),
-    glass: clamp(typeof value.glass === "number" ? value.glass : GLASS, 0, 1)
+    glass: clamp(typeof value.glass === "number" ? value.glass : GLASS, 0, 1),
+    align: Object.fromEntries(SKINS.flatMap((skin) => (align[skin] === "left" || align[skin] === "right" ? [[skin, align[skin]]] : [])))
   };
 }
 
@@ -173,7 +177,8 @@ const skins = createSkins(element("skins"), {
     skin: preferences.skin,
     profiles: (snapshot?.profiles ?? []).map((profile) => ({ id: profile.id, title: profile.title, current: profile.id === snapshot?.current }))
   }),
-  useAnyway: () => native({ type: "useAnyway", value: true })
+  useAnyway: () => native({ type: "useAnyway", value: true }),
+  align: () => preferences.align[preferences.skin]
 });
 
 function setSkin(skin: Skin): void {
@@ -189,7 +194,15 @@ window.pocketDeckNative = {
     const skin = SKINS.find((candidate) => candidate === name);
     if (skin) setSkin(skin);
   },
-  setProfile: (id) => send({ type: "profile", id })
+  setProfile: (id) => send({ type: "profile", id }),
+  setAlign: (side) => {
+    if (preferences.skin === "deck" || (side !== "left" && side !== "right")) return;
+    preferences.align[preferences.skin] = side;
+    savePreferences();
+    skins.realign();
+  },
+  // Where the app sees the pointer while a skin shows: the skins hover from it (see skins.ts).
+  pointer: (x, y) => skins.pointer(typeof x === "number" ? x : null, typeof y === "number" ? y : 0)
 };
 
 /** The next (step 1) or previous (−1) deck. */
@@ -297,26 +310,6 @@ const keys = Array.from({ length: KEY_COUNT }, (_, index) => {
   return { key, image, index };
 });
 
-/** A dial's feedback drawn in its quarter of the strip, for plugins that send items instead of a canvas. */
-type FeedbackParts = { box: HTMLElement; title: HTMLElement; icon: HTMLImageElement; value: HTMLElement; bar: HTMLElement; fill: HTMLElement; items: HTMLElement };
-
-function feedbackParts(): FeedbackParts {
-  const part = (className: string) => Object.assign(document.createElement("div"), { className });
-  const box = part("feedback");
-  const title = part("fb-title");
-  const icon = document.createElement("img");
-  icon.className = "fb-icon";
-  icon.alt = "";
-  const value = part("fb-value");
-  const bar = part("fb-bar");
-  const fill = part("fb-fill");
-  bar.append(fill);
-  const items = part("fb-items");
-  box.append(title, icon, value, bar, items);
-  box.hidden = true;
-  return { box, title, icon, value, bar, fill, items };
-}
-
 const dials = Array.from({ length: DIAL_COUNT }, (_, index) => {
   const zone = document.createElement("div");
   zone.className = "zone";
@@ -421,99 +414,6 @@ function renderDial(index: number): void {
   parts.cap.classList.toggle("norotate", dial ? !canRotate(dial) : true);
   parts.push.textContent = dial ? dialName(dial, index) : "";
   parts.push.title = dial ? describe(dial) : "";
-}
-
-/** Stream Deck's built-in layouts that draw items; `$A0` is the canvas alone. */
-const LAYOUTS = ["$X1", "$A1", "$B1", "$B2", "$C1"];
-const WITH_VALUE = ["$A1", "$B1", "$B2"];
-const WITH_INDICATOR = ["$B1", "$B2", "$C1"];
-
-/**
- * A dial's feedback items in Stream Deck's layout for them: the title on top, the icon left (centred in `$X1`),
- * the value, and an indicator bar. A plugin's own layout comes with its items placed, and is drawn as they are; one
- * the host couldn't read gets `$B1`, which shows every item there is.
- */
-function renderFeedback(parts: FeedbackParts, feedback: DialFeedback | undefined): void {
-  parts.box.hidden = !feedback || feedback.layout === "$A0";
-  if (!feedback || parts.box.hidden) return;
-  const own = feedback.items;
-  for (const part of [parts.title, parts.icon, parts.value, parts.bar]) part.hidden = own !== undefined;
-  parts.items.hidden = own === undefined;
-  if (own) {
-    parts.box.dataset.layout = "own";
-    renderItems(parts.items, own);
-    return;
-  }
-  const layout = LAYOUTS.includes(feedback.layout) ? feedback.layout : "$B1";
-  parts.box.dataset.layout = layout;
-  parts.title.textContent = feedback.title ?? "";
-  parts.title.hidden = !feedback.title;
-  const icon = feedback.icon ?? "";
-  if (parts.icon.getAttribute("src") !== icon) parts.icon.src = icon;
-  parts.icon.hidden = !icon;
-  parts.value.textContent = feedback.value ?? "";
-  parts.value.hidden = !feedback.value || !WITH_VALUE.includes(layout);
-  parts.bar.hidden = feedback.indicator === undefined || !WITH_INDICATOR.includes(layout);
-  parts.fill.style.width = `${clamp(feedback.indicator ?? 0, 0, 100)}%`;
-}
-
-/** A length in the strip's units, where a quarter is 200 × 100. */
-const units = (length: number) => `calc(var(--s) * ${length})`;
-
-/**
- * A plugin's own layout: each shown item where its file places it, lowest zOrder first. The elements already drawn
- * are reused, so a picture the plugin redraws every second (a clock face) doesn't flicker.
- */
-function renderItems(container: HTMLElement, items: LayoutItem[]): void {
-  const shown = items.filter((item) => !item.hidden).sort((a, b) => (a.zOrder ?? 0) - (b.zOrder ?? 0));
-  shown.forEach((item, index) => {
-    const existing = container.children[index];
-    let node = existing instanceof HTMLElement && existing.dataset.type === item.type ? existing : undefined;
-    if (!node) {
-      node = document.createElement(item.type === "pixmap" ? "img" : "div");
-      node.dataset.type = item.type;
-      node.className = `item-${item.type}`;
-      if (item.type === "bar" || item.type === "gbar") node.append(document.createElement("div"));
-      if (existing) existing.replaceWith(node);
-      else container.append(node);
-    }
-    drawItem(node, item);
-  });
-  while (container.children.length > shown.length) container.lastElementChild?.remove();
-}
-
-function drawItem(node: HTMLElement, item: LayoutItem): void {
-  const [x, y, width, height] = item.rect;
-  Object.assign(node.style, {
-    left: units(x),
-    top: units(y),
-    width: units(width),
-    height: units(height),
-    opacity: item.opacity === undefined ? "" : String(item.opacity),
-    background: item.background ?? ""
-  });
-  if (node instanceof HTMLImageElement) {
-    const source = typeof item.value === "string" ? item.value : "";
-    if (node.getAttribute("src") !== source) node.src = source;
-    node.style.visibility = source ? "" : "hidden";
-  } else if (item.type === "text") {
-    node.textContent = item.value === undefined ? "" : String(item.value);
-    Object.assign(node.style, {
-      fontSize: units(item.font?.size ?? 16),
-      fontWeight: String(item.font?.weight ?? 400),
-      lineHeight: units(height),
-      textAlign: item.alignment ?? "center",
-      color: item.color ?? ""
-    });
-    node.dataset.overflow = item.overflow ?? "ellipsis";
-  } else {
-    // A bar: its level within its range, filled from the left.
-    const range = item.range ?? { min: 0, max: 100 };
-    const level = typeof item.value === "number" ? clamp((item.value - range.min) / (range.max - range.min), 0, 1) : 0;
-    if (item.barBackground) node.style.background = item.barBackground;
-    const fill = node.firstElementChild;
-    if (fill instanceof HTMLElement) Object.assign(fill.style, { width: `${level * 100}%`, background: item.barColor ?? "" });
-  }
 }
 
 function puckIndex(): number {
