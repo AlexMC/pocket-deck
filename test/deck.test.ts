@@ -259,6 +259,8 @@ before(async () => {
   library = { profiles: shownProfiles(offered, [`sd:${MINE}`, ONE, TWO]), plugins, builtins: discoverPlugins(join(root, "builtins")) };
   store = new Store(join(root, "state"));
   store.profile = ONE;
+  // A secret in the host's environment (one a shell would have) that the plugins must not see.
+  process.env.POCKET_DECK_TEST_TOKEN = "secret";
   deck = new Deck(library, store, {
     nodePath: process.execPath,
     executor,
@@ -391,16 +393,16 @@ test("delivers its pocketdeck:// links as Stream Deck deep links", TIMEOUT, asyn
   assert.deepEqual(link, { url: "/attention/open?ref=a%2Fb&streamdeck=hidden" });
 });
 
-test("restarts the plugins off the bus while Stream Deck's own copies are on it", TIMEOUT, async () => {
+test("restarts the plugins off the bus while Stream Deck's own copies are on it, without the host's secrets", TIMEOUT, async () => {
   const launches = () =>
     lines
       .filter((line) => line.includes("ENV "))
       .map((line) => parseJson(line.slice(line.indexOf("ENV ") + 4)))
       .filter((env) => isObject(env) && env.plugin === UUID);
-  assert.deepEqual(launches(), [{ plugin: UUID, publish: "1", links: "pocketdeck://plugins/message" }]);
+  assert.deepEqual(launches(), [{ plugin: UUID, publish: "1", links: "pocketdeck://plugins/message", token: null }]);
   deck.setPublishing(false);
   await until(() => launches().length === 2 && received("deviceDidConnect").length === 2, "the restarted plugin");
-  assert.deepEqual(launches()[1], { plugin: UUID, publish: "0", links: "pocketdeck://plugins/message" });
+  assert.deepEqual(launches()[1], { plugin: UUID, publish: "0", links: "pocketdeck://plugins/message", token: null });
   // Restarted once, not twice: one more willAppear per action on show.
   await until(() => snapshot.keys[7].image === "data:key/seven", "the redrawn key");
 });

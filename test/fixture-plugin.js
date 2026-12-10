@@ -10,7 +10,7 @@ const socket = new WebSocket(`ws://127.0.0.1:${arg("-port")}`);
 const send = (message) => socket.send(JSON.stringify(message));
 
 socket.on("open", () => {
-  process.stdout.write(`ENV ${JSON.stringify({ plugin, publish: process.env.POCKET_DECK_PUBLISH ?? null, links: process.env.POCKET_DECK_LINKS ?? null })}\n`);
+  process.stdout.write(`ENV ${JSON.stringify({ plugin, publish: process.env.POCKET_DECK_PUBLISH ?? null, links: process.env.POCKET_DECK_LINKS ?? null, token: process.env.POCKET_DECK_TEST_TOKEN ?? null })}\n`);
   send({ event: arg("-registerEvent"), uuid: arg("-pluginUUID") });
 });
 socket.on("message", (data) => {

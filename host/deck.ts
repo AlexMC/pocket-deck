@@ -47,6 +47,18 @@ import type { ActionOrigin, Store } from "./store.ts";
 
 export const DEVICE_ID = "pocketdeck";
 export const LINK_PREFIX = "pocketdeck://plugins/message";
+
+/**
+ * What a plugin sees of the host's environment: what macOS gives an app it opens. Pocket Deck may have been started
+ * from a shell, whose environment holds tokens and keys that plugins have no business with, and some plugins print
+ * their whole environment to the log (Weather does).
+ */
+const PLUGIN_ENV = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "__CF_USER_TEXT_ENCODING", "XPC_FLAGS", "XPC_SERVICE_NAME"];
+
+function pluginEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => PLUGIN_ENV.includes(name) || name.startsWith("LC_")));
+}
+
 const DEVICE_INFO = { name: "Pocket Deck", size: { columns: 4, rows: 2 }, type: 7 };
 const RESTART_MS = 2000;
 const KILL_AFTER_MS = 3000;
@@ -622,7 +634,7 @@ export class Deck {
     const [command, argv] = plugin.kind === "native" ? [plugin.code, args] : [this.options.nodePath, [plugin.code, ...args]];
     const child = spawn(command, argv, {
       cwd: plugin.dir,
-      env: { ...process.env, POCKET_DECK_LINKS: LINK_PREFIX, POCKET_DECK_PUBLISH: this.publishing ? "1" : "0" },
+      env: { ...pluginEnvironment(), POCKET_DECK_LINKS: LINK_PREFIX, POCKET_DECK_PUBLISH: this.publishing ? "1" : "0" },
       stdio: ["ignore", "pipe", "pipe"]
     });
     run.child = child;
