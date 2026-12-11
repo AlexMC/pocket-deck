@@ -3,7 +3,7 @@
 
 import { isObject, stringField } from "../host/guards.ts";
 import { DIAL_COUNT, KEY_COUNT, SIZES, UNAUTHORIZED, type DialView, type HostMessage, type Size, type Snapshot, type UiMessage } from "../host/messages.ts";
-import { canRotate, createSkins, drawTitle, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Align, type Note, type Rect, type Skin, type SkinLayout } from "./skins.ts";
+import { canRotate, createSkins, drawTitle, DRAG_START_PX, DRAG_TICK_PX, REPEAT_DELAY_MS, REPEAT_MS, SKIN_NAMES, SKINS, type Align, type Note, type Rect, type Skin, type SkinLayout, type Valign } from "./skins.ts";
 import { feedbackParts, renderFeedback } from "./strip.ts";
 
 declare global {
@@ -12,7 +12,7 @@ declare global {
     /** Injected by the app before the page loads. */
     pocketDeck?: unknown;
     /** Called by the app: its Skin menus and the skins' right-click menu. */
-    pocketDeckNative?: { setSkin(skin: string): void; setProfile(id: string): void; setAlign(side: string): void; pointer(x: number | null, y?: number): void };
+    pocketDeckNative?: { setSkin(skin: string): void; setProfile(id: string): void; setAlign(side: string): void; setValign(end: string): void; pointer(x: number | null, y?: number): void };
   }
 }
 
@@ -46,10 +46,13 @@ function readConfig(): Config {
 
 /**
  * Each Mac's panel keeps its own skin, size, puck keys, scale (`zoom`, 0.5–1, applied by the app), `glass`
- * (0 a solid case, 1 clear glass) and `align` (the side each skin the app has turned round is pinned to). The app
- * stores them; a plain browser keeps them in localStorage.
+ * (0 a solid case, 1 clear glass), and `align` and `valign` (the side and end each skin the app has turned round is
+ * pinned to). The app stores them; a plain browser keeps them in localStorage.
  */
-type Preferences = { skin: Skin; size: Size; last: Exclude<Size, "puck">; puck: Record<string, number>; zoom: number; glass: number; align: Partial<Record<Skin, Align>> };
+type Preferences = {
+  skin: Skin; size: Size; last: Exclude<Size, "puck">; puck: Record<string, number>; zoom: number; glass: number;
+  align: Partial<Record<Skin, Align>>; valign: Partial<Record<Skin, Valign>>;
+};
 const PREFERENCES_KEY = "pocketDeck.panel";
 const ZOOM = { min: 0.5, max: 1, step: 0.05, initial: 0.75 };
 const GLASS = 0.4;
@@ -66,6 +69,7 @@ function readPreferences(injected: unknown): Preferences {
   const value = isObject(saved) ? saved : {};
   const puck = isObject(value.puck) ? value.puck : {};
   const align = isObject(value.align) ? value.align : {};
+  const valign = isObject(value.valign) ? value.valign : {};
   return {
     skin: SKINS.find((skin) => skin === value.skin) ?? "deck",
     size: SIZES.find((size) => size === value.size) ?? "full",
@@ -73,7 +77,8 @@ function readPreferences(injected: unknown): Preferences {
     puck: Object.fromEntries(Object.entries(puck).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
     zoom: clamp(typeof value.zoom === "number" ? value.zoom : ZOOM.initial, ZOOM.min, ZOOM.max),
     glass: clamp(typeof value.glass === "number" ? value.glass : GLASS, 0, 1),
-    align: Object.fromEntries(SKINS.flatMap((skin) => (align[skin] === "left" || align[skin] === "right" ? [[skin, align[skin]]] : [])))
+    align: Object.fromEntries(SKINS.flatMap((skin) => (align[skin] === "left" || align[skin] === "right" ? [[skin, align[skin]]] : []))),
+    valign: Object.fromEntries(SKINS.flatMap((skin) => (valign[skin] === "top" || valign[skin] === "bottom" ? [[skin, valign[skin]]] : [])))
   };
 }
 
@@ -178,7 +183,8 @@ const skins = createSkins(element("skins"), {
     profiles: (snapshot?.profiles ?? []).map((profile) => ({ id: profile.id, title: profile.title, current: profile.id === snapshot?.current }))
   }),
   useAnyway: () => native({ type: "useAnyway", value: true }),
-  align: () => preferences.align[preferences.skin]
+  align: () => preferences.align[preferences.skin],
+  valign: () => preferences.valign[preferences.skin]
 });
 
 function setSkin(skin: Skin): void {
@@ -198,6 +204,12 @@ window.pocketDeckNative = {
   setAlign: (side) => {
     if (preferences.skin === "deck" || (side !== "left" && side !== "right")) return;
     preferences.align[preferences.skin] = side;
+    savePreferences();
+    skins.realign();
+  },
+  setValign: (end) => {
+    if (preferences.skin === "deck" || (end !== "top" && end !== "bottom")) return;
+    preferences.valign[preferences.skin] = end;
     savePreferences();
     skins.realign();
   },

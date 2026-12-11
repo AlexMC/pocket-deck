@@ -123,14 +123,14 @@ enum Skin: String, CaseIterable, Sendable {
 }
 
 enum SkinAnchor: String, Sendable {
-    /// `top`: under the menu bar, at the right until dragged along it.
+    /// `top`: the Pills, under the menu bar at the right until dragged anywhere.
     case notch, bottom, right, top, free
 
     var drag: DeckPanel.SkinDrag {
         switch self {
         case .right: .vertical
-        case .bottom, .top: .horizontal
-        case .free: .free
+        case .bottom: .horizontal
+        case .top, .free: .free
         case .notch: .fixed
         }
     }
@@ -642,7 +642,12 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         case .bottom:
             frame = CGRect(x: offset.map { visible.minX + $0.x } ?? visible.midX - size.width / 2, y: visible.minY, width: size.width, height: size.height)
         case .top:
-            frame = CGRect(x: offset.map { visible.minX + $0.x } ?? visible.maxX - size.width, y: visible.maxY - size.height, width: size.width, height: size.height)
+            frame = CGRect(
+                x: offset.map { visible.minX + $0.x } ?? visible.maxX - size.width,
+                y: offset.map { visible.minY + $0.y } ?? visible.maxY - size.height,
+                width: size.width,
+                height: size.height
+            )
         case .right:
             frame = CGRect(x: visible.maxX - size.width, y: offset.map { visible.minY + $0.y } ?? visible.midY - size.height / 2, width: size.width, height: size.height)
         case .free:
@@ -655,11 +660,11 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         panel.setFrame(frame, display: true)
     }
 
-    /// Keeps where the skin was dropped: on the display under its shell (free) or its own (along an edge).
+    /// Keeps where the skin was dropped: on the display under its shell (dragged freely) or its own (along an edge).
     private func skinDragEnded() {
         guard skin != .deck, let layout else { return }
         var screen = currentScreen()
-        if layout.placement.anchor == .free, let shell = layout.hit.first {
+        if layout.placement.anchor.drag == .free, let shell = layout.hit.first {
             let centre = CGPoint(x: panel.frame.minX + shell.midX, y: panel.frame.maxY - shell.midY)
             screen = NSScreen.screens.first { $0.frame.contains(centre) } ?? screen
         }
@@ -671,19 +676,35 @@ final class PanelController: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         SkinPlace(display: placedDisplay, offset: CGPoint(x: panel.frame.minX - visible.minX, y: panel.frame.minY - visible.minY)).store(for: skin)
     }
 
-    /// The Pills grow away from the screen edge they're nearer: dropped past the middle, they turn round (the page
-    /// pins them to the window's other side) and the window moves so they stay where they were dropped.
+    /// The Pills grow away from the screen edges they're nearer: dropped past the middle, they turn round, sideways
+    /// or upside down (the page pins them to the window's other side or end), and the window moves so they stay
+    /// where they were dropped.
     private func turnRound(_ layout: SkinLayout, on screen: NSScreen) {
         guard let shell = layout.hit.first else { return }
-        let width = layout.placement.size.width
-        let pinnedRight = width - shell.maxX <= shell.minX
-        let shellX = panel.frame.minX + shell.minX
-        let wantsRight = shellX + shell.width / 2 > screen.visibleFrame.midX
-        guard wantsRight != pinnedRight else { return }
-        let inset = pinnedRight ? width - shell.maxX : shell.minX
-        let x = wantsRight ? shellX + shell.width + inset - width : shellX - inset
-        callNative("setAlign", wantsRight ? "right" : "left")
-        panel.setFrameOrigin(CGPoint(x: x, y: panel.frame.minY))
+        let size = layout.placement.size
+        let visible = screen.visibleFrame
+        var origin = panel.frame.origin
+
+        let pinnedRight = size.width - shell.maxX <= shell.minX
+        let shellX = origin.x + shell.minX
+        let wantsRight = shellX + shell.width / 2 > visible.midX
+        if wantsRight != pinnedRight {
+            let inset = pinnedRight ? size.width - shell.maxX : shell.minX
+            origin.x = wantsRight ? shellX + shell.width + inset - size.width : shellX - inset
+            callNative("setAlign", wantsRight ? "right" : "left")
+        }
+
+        // Screen points: y grows upwards, and the shell's top in the window is `shell.minY` from the window's top.
+        let pinnedBottom = size.height - shell.maxY <= shell.minY
+        let shellTop = panel.frame.maxY - shell.minY
+        let shellBottom = shellTop - shell.height
+        let wantsBottom = shellBottom + shell.height / 2 < visible.midY
+        if wantsBottom != pinnedBottom {
+            let inset = pinnedBottom ? size.height - shell.maxY : shell.minY
+            origin.y = wantsBottom ? shellBottom - inset : shellTop + inset - size.height
+            callNative("setValign", wantsBottom ? "bottom" : "top")
+        }
+        if origin != panel.frame.origin { panel.setFrameOrigin(origin) }
     }
 
     /// Moves the current skin, or the deck, to display `id`; a skin keeps it as its own.

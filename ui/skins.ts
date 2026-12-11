@@ -23,10 +23,12 @@ export function canRotate(dial: DialView): boolean {
 }
 
 export type Rect = { x: number; y: number; width: number; height: number };
-/** Where the app keeps a skin: `top` is under the menu bar, `bottom` above the Dock; skins on an edge slide along it. */
+/** Where the app keeps a skin: `top` is the Pills (under the menu bar until dragged), `bottom` above the Dock. */
 export type Anchor = "notch" | "bottom" | "right" | "top" | "free";
 /** Which side of its window a skin is pinned to, growing away from it: the app turns the Pills round past the middle. */
 export type Align = "left" | "right";
+/** Which end of its window a skin is pinned to, opening away from it: the Pills turn upside down in a screen's lower half. */
+export type Valign = "top" | "bottom";
 export type SkinLayout = { skin: Exclude<Skin, "deck">; anchor: Anchor; width: number; height: number; glass: (Rect & { radius: number }) | null; hit: Rect[] };
 
 /** What the skins need from the panel: input goes through the same paths as the deck's own controls. */
@@ -43,8 +45,9 @@ export type SkinHost = {
   dragRegions(rects: Rect[]): void;
   menu(): void;
   useAnyway(): void;
-  /** The side the current skin is pinned to, when it has been turned round. */
+  /** The side and the end the current skin is pinned to, when it has been turned round. */
   align(): Align | undefined;
+  valign(): Valign | undefined;
 };
 
 /** What the panel shows instead of the deck: resting, connecting, unreachable. `action` offers "use anyway". */
@@ -400,51 +403,6 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     return row;
   }
 
-  /**
-   * The dials as columns, as on the deck: what each one's part of the strip shows, over its chip, rolling when it's
-   * wider than its column. While resting, the note runs across them all.
-   */
-  function dialColumns(className: string): HTMLElement {
-    const grid = el("div", className);
-    const present = (snapshot?.dials ?? []).flatMap((dial, index) => (dial.present ? [{ dial, index }] : []));
-    grid.style.gridTemplateColumns = `repeat(${Math.max(present.length, 1)}, minmax(0, 1fr))`;
-    // The columns drawn before these are gone: only these are measured from now on.
-    rolling.disconnect();
-    if (note) {
-      const line = statusLine("lcd");
-      line.style.gridColumn = "1 / -1";
-      grid.append(line);
-    } else {
-      for (const { dial, index } of present) {
-        const lcd = el("div", "lcd");
-        lcd.append(el("span", "", dialLine(dial)));
-        lcd.dataset.dialLine = String(index);
-        grid.append(lcd);
-        rolling.observe(lcd);
-      }
-    }
-    for (const { dial, index } of present) grid.append(dialChip(dial, index));
-    return grid;
-  }
-
-  /** Display text wider than its column rolls to its end and back, at a reading pace; text that fits stands still. */
-  const ROLL_PX_PER_S = 28;
-  function roll(lcd: Element): void {
-    const text = lcd.firstElementChild;
-    if (!(lcd instanceof HTMLElement) || !(text instanceof HTMLElement)) return;
-    const overflow = text.scrollWidth - lcd.clientWidth;
-    const rolls = overflow > 1;
-    lcd.classList.toggle("rolling", rolls);
-    if (!rolls) return;
-    lcd.style.setProperty("--roll", `${-overflow}px`);
-    // The ends hold for a while (the keyframes' first and last 15%), the rest moves at reading pace.
-    lcd.style.setProperty("--roll-time", `${(overflow / ROLL_PX_PER_S / 0.7).toFixed(2)}s`);
-  }
-  /** Columns change width as the Island opens and closes: measured again whenever they do. */
-  const rolling = new ResizeObserver((entries) => {
-    for (const entry of entries) roll(entry.target);
-  });
-
   /** A gear for the menu (decks, skins, opacity, display); a dot on it when another deck has something waiting. */
   function menuButton(): HTMLElement {
     const button = el("button", "menu");
@@ -468,6 +426,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     });
     const foot = el("div", "foot");
     shell.append(line, grid, foot);
+    let drawDials: (() => void) | undefined;
     return {
       shell,
       anchor: "notch",
@@ -492,8 +451,15 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
         const headline = note ? el("span", "headline", note.text) : quiet ? el("span", "headline", profile()?.title ?? "") : toned(el("span", "headline", `${lead}${top.shown.title}`), top.shown);
         const state = el("span", "state", note ? "" : quiet ? "ALL CLEAR" : top.shown.state);
         line.replaceChildren(headline, state, dots);
-        foot.replaceChildren(dialColumns("dials"), menuButton());
-      }
+        // The dials' strip as on the deck, beside the gear; opened, the Island is wide enough for it.
+        const { quarters, draw } = dialQuarters();
+        drawDials = draw;
+        const strip = el("div", "lcdstrip");
+        strip.append(...quarters.values());
+        foot.replaceChildren(strip, menuButton());
+        shell.style.setProperty("--open", `${Math.max(420, quarters.size * 112 + 58)}px`);
+      },
+      dials: () => drawDials?.()
     };
   }
 
@@ -793,68 +759,131 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
 
   // ---- E. Halo: eight arcs; the middle counts what needs you. The arc you point at is redrawn on top.
   const SVG = "http://www.w3.org/2000/svg";
+  // The Halo's geometry, in its 140 × 140 drawing: the keys' arcs, and outside them the dials' ring.
+  const HALO = { size: 140, keys: 46, dials: 62 };
   function halo(): Built {
     const shell = el("div", "shell glass");
-    const size = 96;
-    const r = 40;
-    const c = size / 2;
+    const c = HALO.size / 2;
     const svg = document.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
-    svg.setAttribute("width", String(size));
-    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", `0 0 ${HALO.size} ${HALO.size}`);
+    svg.setAttribute("width", String(HALO.size));
+    svg.setAttribute("height", String(HALO.size));
+    const path = (className: string) => {
+      const node = document.createElementNS(SVG, "path");
+      node.setAttribute("class", className);
+      return node;
+    };
+    /** The arc of a circle of radius `r` from angle `a0` to `a1` (radians, clockwise from three o'clock; under half a turn). */
+    const arcD = (r: number, a0: number, a1: number) =>
+      `M ${c + r * Math.cos(a0)} ${c + r * Math.sin(a0)} A ${r} ${r} 0 0 1 ${c + r * Math.cos(a1)} ${c + r * Math.sin(a1)}`;
+    /** Where part `index` of `count` starts and ends, from twelve o'clock, with a gap between parts. */
+    const span = (index: number, count: number, gap: number): [number, number] => [
+      (index / count) * 2 * Math.PI - Math.PI / 2 + gap / 2,
+      ((index + 1) / count) * 2 * Math.PI - Math.PI / 2 - gap / 2
+    ];
     const label = el("div", "label");
+    // A dial's quarter of the strip as the deck shows it, over the Halo while you point at its segment.
+    const lcd = el("div", "lcdpop");
+    let quarters = new Map<number, HTMLElement>();
+    let drawDials: (() => void) | undefined;
+    let pointed: number | undefined;
     const core = el("div", "core");
-    const lift = document.createElementNS(SVG, "path");
-    lift.setAttribute("class", "lift");
-    const arcs = Array.from({ length: 8 }, (_, index) => {
-      const gap = 0.12;
-      const a0 = (index / 8) * 2 * Math.PI - Math.PI / 2 + gap / 2;
-      const a1 = ((index + 1) / 8) * 2 * Math.PI - Math.PI / 2 - gap / 2;
-      const path = document.createElementNS(SVG, "path");
-      path.setAttribute("d", `M ${c + r * Math.cos(a0)} ${c + r * Math.sin(a0)} A ${r} ${r} 0 0 1 ${c + r * Math.cos(a1)} ${c + r * Math.sin(a1)}`);
-      path.setAttribute("class", "arc");
-      path.dataset.key = String(index);
-      path.addEventListener("pointerenter", () => {
+    const lift = path("lift");
+    // What a key's arc is, named over the Halo while you point at it.
+    const name = (node: Element, text: () => [Shown, string, string]) => {
+      node.addEventListener("pointerenter", () => {
+        const [tone, title, rest] = text();
+        toned(label, tone);
+        label.replaceChildren(el("b", "", title), rest ? ` · ${rest}` : "");
+      });
+      node.addEventListener("pointerleave", () => label.replaceChildren());
+    };
+    /** Shows dial `index`'s quarter over the Halo, or hides it (undefined). */
+    const showDial = (index: number | undefined) => {
+      pointed = index;
+      const quarter = index === undefined ? undefined : quarters.get(index);
+      if (quarter) lcd.replaceChildren(quarter);
+      lcd.classList.toggle("on", quarter !== undefined);
+    };
+    const keys = Array.from({ length: 8 }, (_, index) => {
+      // Square ends and a gap between arcs: neighbours of the same colour stay apart.
+      const [a0, a1] = span(index, 8, 0.1);
+      const arc = path("arc");
+      arc.setAttribute("d", arcD(HALO.keys, a0, a1));
+      arc.dataset.key = String(index);
+      // A print's progress fills its arc over a dim track.
+      const fill = path("fill");
+      name(arc, () => {
+        const key = shown(index);
+        return [key, key.title, [key.state, key.detail].filter(Boolean).join(" · ")];
+      });
+      arc.addEventListener("pointerenter", () => {
         const key = shown(index);
         // Already lifted (WebKit and the app's pointer both enter it): the lift isn't started again.
         if (key.blank || (lift.classList.contains("on") && lift.dataset.key === String(index))) return;
         lift.dataset.key = String(index);
-        toned(label, key);
-        label.replaceChildren(el("b", "", key.title), key.state ? ` · ${key.state}` : "");
-        lift.setAttribute("d", path.getAttribute("d") ?? "");
+        lift.setAttribute("d", arc.getAttribute("d") ?? "");
         toned(lift, key);
         lift.style.strokeWidth = "11px";
         lift.getBoundingClientRect();
         lift.classList.add("on");
         lift.style.strokeWidth = "16px";
       });
-      path.addEventListener("pointerleave", () => {
-        label.replaceChildren();
-        lift.classList.remove("on");
-      });
-      svg.append(path);
-      return path;
+      arc.addEventListener("pointerleave", () => lift.classList.remove("on"));
+      svg.append(arc, fill);
+      return { arc, fill, a0, a1 };
+    });
+    const dialArcs = Array.from({ length: 4 }, (_, index) => {
+      const [a0, a1] = span(index, 4, 0.14);
+      const segment = path("dialarc");
+      segment.setAttribute("d", arcD(HALO.dials, a0, a1));
+      segment.addEventListener("pointerenter", () => showDial(index));
+      segment.addEventListener("pointerleave", () => showDial(undefined));
+      svg.append(segment);
+      return segment;
     });
     svg.append(lift);
-    shell.append(svg, core, label);
+    shell.append(svg, core, label, lcd);
     return {
       shell,
       anchor: "free",
       radius: (box) => box.width / 2,
-      envelope: { width: 260, height: 230 },
+      envelope: { width: 280, height: 260 },
       key(index) {
         const key = shown(index);
-        toned(arcs[index], key);
-        arcs[index].classList.toggle("blank", key.blank === true);
+        const { arc, fill, a0, a1 } = keys[index];
+        toned(arc, key);
+        toned(fill, key);
+        arc.classList.toggle("blank", key.blank === true);
+        // Every key that needs you blinks, its summary too (Rex Deck's Inbox), as the Island's dots do.
+        arc.classList.toggle("blink", !key.blank && LOUD.includes(key.tone));
+        const progress = key.icon?.kind === "progress" ? key.icon.value : undefined;
+        arc.classList.toggle("track", progress !== undefined);
+        if (progress) fill.setAttribute("d", arcD(HALO.keys, a0, a0 + (a1 - a0) * progress));
+        else fill.removeAttribute("d");
       },
       refresh() {
-        const need = waiting();
-        const first = ordered().find(({ shown }) => loud(shown));
-        const number = el("b", "", note ? "…" : String(need));
-        toned(number, { tone: first ? first.shown.tone : "done" });
-        core.replaceChildren(number, el("span", "", note ? "" : need ? "NEED YOU" : "CLEAR"));
+        // The centre: the key that most needs you, by name and state, as the Island's line; else the count.
+        const top = ordered().find(({ shown }) => !shown.summary);
+        const quiet = !top || QUIET.includes(top.shown.tone);
+        if (note) core.replaceChildren(el("b", "count", "…"));
+        else if (quiet) core.replaceChildren(toned(el("b", "count", String(waiting())), { tone: "done" }), el("span", "", "CLEAR"));
+        else core.replaceChildren(toned(el("b", "name", top.shown.title), top.shown), el("span", "", top.shown.state));
         core.title = note?.text ?? profile()?.title ?? "";
+        dialArcs.forEach((segment, index) => {
+          const dial = snapshot?.dials[index];
+          // A dial the deck uses turns and presses like the other skins' (the shared handlers take `data-dial`).
+          if (dial?.present) segment.dataset.dial = String(index);
+          else delete segment.dataset.dial;
+          segment.classList.toggle("absent", !dial?.present);
+        });
+        ({ quarters, draw: drawDials } = dialQuarters());
+        // The quarter shown is redrawn: show the new one in its place.
+        showDial(pointed);
+        shell.querySelector(".menu")?.remove();
+        shell.append(menuButton());
       },
+      dials: () => drawDials?.(),
       drag: () => [core]
     };
   }
@@ -1095,6 +1124,9 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
     const side = host.align();
     if (side) root.dataset.align = side;
     else delete root.dataset.align;
+    const end = host.valign();
+    if (end) root.dataset.valign = end;
+    else delete root.dataset.valign;
   }
 
   return {
@@ -1107,7 +1139,7 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       if (pointer) hoverAt(pointer.x, pointer.y);
       else hover([], 0, 0);
     },
-    /** The app turned the current skin round (`host.align` has changed): pinned to its window's other side. */
+    /** The app turned the current skin round (`host.align`, `host.valign`): pinned to its window's other side or end. */
     realign(): void {
       if (!built) return;
       alignRoot();
@@ -1160,14 +1192,6 @@ export function createSkins(root: HTMLElement, host: SkinHost) {
       statusDrawn = text;
       // Only the words changed: rewritten in place, so a chip being pressed or dragged isn't replaced under the pointer.
       for (const line of root.querySelectorAll("[data-status-line]")) line.textContent = text;
-      for (const lcd of root.querySelectorAll<HTMLElement>("[data-dial-line]")) {
-        const dial = snapshot?.dials[Number(lcd.dataset.dialLine)];
-        const text = lcd.firstElementChild;
-        if (dial && text) {
-          text.textContent = dialLine(dial);
-          roll(lcd);
-        }
-      }
       report();
     },
     flash(index: number, kind: "alert" | "ok"): void {

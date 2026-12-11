@@ -64,14 +64,6 @@
 .skins .status, .skins .line { font-size: 10.5px; color: #a6adc8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .skins .action { cursor: pointer; color: #f9e2af; }
 .skins .chips { display: flex; gap: 4px; min-width: 0; }
-/* The dials as on the deck: what each one's part of the strip shows, centred over its chip; rolling to its end and
-   back when it's wider than its column (skins.ts sets --roll, how far, and --roll-time). */
-.skins .dials { display: grid; gap: 4px; min-width: 0; }
-.skins .dials .lcd { font-size: 10.5px; color: #a6adc8; text-align: center; white-space: nowrap; overflow: hidden; min-width: 0; }
-.skins .dials .lcd > span { display: inline-block; }
-.skins .dials .lcd.rolling { text-align: left; mask-image: linear-gradient(90deg, transparent, #000 6px, #000 calc(100% - 6px), transparent); }
-.skins .dials .lcd.rolling > span { animation: lcd-roll var(--roll-time) ease-in-out infinite alternate; }
-@keyframes lcd-roll { 0%, 15% { transform: translateX(0); } 85%, 100% { transform: translateX(var(--roll)); } }
 /* The menu's gear (decks, skins, opacity); the dot on it says another deck has something waiting. */
 .skins .menu { all: unset; position: relative; cursor: pointer; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: #7f849c; }
 .skins .menu:is(:hover, .hover) { color: #cdd6f4; background: rgba(255, 255, 255, .08); }
@@ -109,7 +101,8 @@
   transition: width .35s cubic-bezier(.2, .9, .2, 1), height .35s cubic-bezier(.2, .9, .2, 1), border-radius .35s;
 }
 /* `.hover` is the page's own hover, for while WebKit doesn't follow the pointer (another app has focus): skins.ts. */
-.skins[data-skin="island"] .shell:is(:hover, .hover) { width: 420px; height: 272px; border-radius: 0 0 24px 24px; }
+/* Opened: wide enough for the dials' strip (skins.ts sets --open from how many dials there are). */
+.skins[data-skin="island"] .shell:is(:hover, .hover) { width: var(--open, 420px); height: 296px; border-radius: 0 0 24px 24px; }
 .skins[data-skin="island"] .line { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; white-space: nowrap; }
 .skins[data-skin="island"] .headline { flex: 0 1 auto; min-width: 0; font-weight: 700; color: var(--c, #cdd6f4); overflow: hidden; text-overflow: ellipsis; }
 .skins[data-skin="island"] .line > .state { flex: none; font: 600 10.5px ui-monospace, "SF Mono", monospace; color: #a6adc8; }
@@ -129,7 +122,8 @@
 .skins:is([data-skin="island"], [data-skin="pills"]) .cell .icon { position: absolute; right: 6px; top: 6px; width: 26px; height: 26px; color: var(--c); border-radius: 6px; }
 /* The mark takes the top-right corner; the name and state below it have the key's whole width. */
 .skins:is([data-skin="island"], [data-skin="pills"]) .cell.has-icon .tag { padding-right: 26px; }
-.skins[data-skin="island"] .foot { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; margin: 0 12px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .1); }
+.skins[data-skin="island"] .foot { display: grid; grid-template-columns: auto 26px; justify-content: center; align-items: center; gap: 4px; margin: 0 12px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, .1); }
+.skins[data-skin="island"] .foot .lcdstrip { border-radius: 8px; overflow: hidden; }
 
 /* ---- Dock: a fixed-height bar; keys magnify upwards out of it, like the macOS Dock (skins.ts places them) */
 .skins[data-skin="dock"] .shell { left: 50%; bottom: 8px; transform: translateX(-50%); height: 72px; }
@@ -213,6 +207,11 @@
 .skins[data-skin="pills"] .shell { right: 8px; top: 6px; display: flex; flex-direction: column; align-items: flex-end; padding: 5px; border-radius: 16px; }
 /* Turned round on the left half of the screen: pinned left, growing rightwards. */
 .skins[data-skin="pills"][data-align="left"] .shell { right: auto; left: 8px; align-items: flex-start; }
+/* Turned upside down in a screen's lower half: the line at the bottom, the deck opening upwards. */
+.skins[data-skin="pills"][data-valign="bottom"] .shell { top: auto; bottom: 6px; flex-direction: column-reverse; }
+.skins[data-skin="pills"][data-valign="bottom"] .opened { padding: 3px 3px 8px; }
+.skins[data-skin="pills"][data-valign="bottom"] .shell:is(:hover, .hover) .opened { animation-name: pills-open-up; }
+@keyframes pills-open-up { from { opacity: 0; transform: translateY(4px); } }
 .skins[data-skin="pills"] .row { display: flex; align-items: center; gap: 5px; min-height: 22px; }
 /* The handle, at the end nearer the screen's edge. */
 .skins[data-skin="pills"] .grip {
@@ -237,18 +236,45 @@
 .skins[data-skin="pills"] .foot { display: grid; grid-template-columns: auto 26px; justify-content: center; align-items: center; gap: 4px; }
 .skins[data-skin="pills"] .foot .lcdstrip { border-radius: 8px; overflow: hidden; }
 
-/* ---- Halo: eight arcs around the count of what needs you; the arc you point at is redrawn on top */
-.skins[data-skin="halo"] .shell { left: 50%; bottom: 16px; transform: translateX(-50%); width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; }
-.skins[data-skin="halo"] svg { position: absolute; inset: 8px; overflow: visible; }
-.skins[data-skin="halo"] .arc { fill: none; stroke: var(--c); stroke-width: 11; stroke-linecap: round; }
-.skins[data-skin="halo"] .arc.blank { opacity: .25; }
+/* ---- Halo: the keys' arcs around the key that most needs you, the dials' ring outside; the arc you point at is
+   redrawn on top */
+/* Nearly solid, unlike the other skins' glass: its thin pastel arcs vanish over a light window behind. */
+.skins[data-skin="halo"] .shell {
+  left: 50%; bottom: 16px; transform: translateX(-50%); width: 152px; height: 152px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(17, 17, 24, .94); box-shadow: 0 6px 22px rgba(0, 0, 0, .35), inset 0 0 0 1px rgba(255, 255, 255, .1);
+}
+.skins[data-skin="halo"] svg { position: absolute; inset: 6px; overflow: visible; }
+/* Square ends: round ones would close the gaps, and neighbours of the same colour would read as one. */
+.skins[data-skin="halo"] .arc { fill: none; stroke: var(--c); stroke-width: 11; stroke-linecap: butt; cursor: pointer; }
+.skins[data-skin="halo"] .arc.blank { opacity: .25; cursor: default; }
+/* A print's arc: a dim track, its progress filled over it. */
+.skins[data-skin="halo"] .arc.track { stroke-opacity: .3; }
+.skins[data-skin="halo"] .fill { fill: none; stroke: var(--c); stroke-width: 11; stroke-linecap: butt; pointer-events: none; }
 .skins[data-skin="halo"] .arc.flash-ok { stroke: #a6e3a1; }
 .skins[data-skin="halo"] .arc.flash-alert { stroke: #f38ba8; }
-.skins[data-skin="halo"] .lift { fill: none; stroke: var(--c); stroke-linecap: round; pointer-events: none; opacity: 0; transition: opacity .15s ease, stroke-width .18s cubic-bezier(.2, .8, .2, 1); }
+.skins[data-skin="halo"] .arc.down { stroke-opacity: .6; }
+.skins[data-skin="halo"] .lift { fill: none; stroke: var(--c); stroke-linecap: butt; pointer-events: none; opacity: 0; transition: opacity .15s ease, stroke-width .18s cubic-bezier(.2, .8, .2, 1); }
 .skins[data-skin="halo"] .lift.on { opacity: 1; }
-.skins[data-skin="halo"] .core { position: relative; z-index: 1; display: grid; place-items: center; width: 62px; height: 62px; border-radius: 50%; text-align: center; cursor: grab; }
-.skins[data-skin="halo"] .core b { display: block; font: 800 26px/1 ui-monospace, "SF Mono", monospace; color: var(--c); }
-.skins[data-skin="halo"] .core span { font: 700 8.5px ui-monospace, "SF Mono", monospace; letter-spacing: .08em; color: #9399b2; }
+/* The dials' ring: scroll or drag on a segment to turn its dial, click to press it; point at it for its quarter. */
+.skins[data-skin="halo"] .dialarc { fill: none; stroke: #a6adc8; stroke-opacity: .5; stroke-width: 6; stroke-linecap: butt; cursor: ew-resize; transition: stroke-opacity .15s; }
+.skins[data-skin="halo"] .dialarc:is(:hover, .hover) { stroke-opacity: .95; }
+.skins[data-skin="halo"] .dialarc.down { stroke: #fff; }
+.skins[data-skin="halo"] .dialarc.absent { stroke-opacity: .12; pointer-events: none; }
+/* The centre drags the Halo; it stays inside the keys' ring (its corners clear of the arcs), so they take clicks. */
+.skins[data-skin="halo"] .core { position: relative; z-index: 1; display: grid; place-items: center; align-content: center; gap: 2px; width: 56px; height: 56px; border-radius: 50%; text-align: center; cursor: grab; }
+.skins[data-skin="halo"] .core .count { display: block; font: 800 24px/1 ui-monospace, "SF Mono", monospace; color: var(--c); }
+.skins[data-skin="halo"] .core .name { display: block; max-width: 56px; font: 700 11px/1.15 -apple-system, "SF Pro Text", system-ui, sans-serif; color: var(--c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.skins[data-skin="halo"] .core span { max-width: 56px; font: 700 8.5px ui-monospace, "SF Mono", monospace; letter-spacing: .04em; color: #9399b2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The gear, in the corner outside the ring (inside the Halo's square, which takes the mouse), while you point at it
+   or when another deck has something. */
+.skins[data-skin="halo"] .shell > .menu { position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; background: rgba(17, 17, 24, .85); border-radius: 50%; opacity: 0; transition: opacity .15s; }
+.skins[data-skin="halo"] .shell:is(:hover, .hover) > .menu, .skins[data-skin="halo"] .shell > .menu:has(.elsewhere) { opacity: 1; }
+/* The dial you point at: its quarter of the strip as the deck shows it, over the Halo. */
+.skins[data-skin="halo"] .lcdpop {
+  position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); border-radius: 8px; overflow: hidden;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4), 0 0 0 1px rgba(255, 255, 255, .12); opacity: 0; transition: opacity .12s; pointer-events: none;
+}
+.skins[data-skin="halo"] .lcdpop.on { opacity: 1; }
 /* The arc's name: centred over the ring, up to three lines within the window. */
 .skins[data-skin="halo"] .label {
   position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); padding: 4px 9px; border-radius: 8px;
