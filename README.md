@@ -8,7 +8,16 @@ Install it on the Mac with the Stream Deck and on any other Mac you carry. The o
 
 ## Install
 
-There's no download yet, so build it on each Mac. It needs macOS 14 or later, Node 24 and Swift 6 (Xcode or the command-line tools).
+Download the DMG from the [latest release](https://github.com/AlexMC/pocket-deck/releases/latest), open it, and drag Pocket Deck to Applications, on each Mac you use. It needs macOS 14 or later, and it's signed and notarized, so it opens like any downloaded app.
+
+Pocket Deck lives in the menu bar. On first launch, choose what this Mac is:
+
+- **This Mac has the Stream Deck.** Plugins run here, with the Stream Deck app's Node. The panel rests while the deck is plugged in, so plugins don't run twice, and comes alive two seconds after you unplug it.
+- **Connect to my Stream Deck Mac.** This Mac only shows the other Mac's panel: it needs no plugins, Stream Deck app or Node.
+
+### From source
+
+Needs Node 24 and Swift 6 (Xcode or the command-line tools).
 
 ```sh
 git clone https://github.com/AlexMC/pocket-deck.git
@@ -17,12 +26,7 @@ npm install
 sh scripts/install.sh     # build, sign, install as ~/Applications/Pocket Deck.app, start
 ```
 
-`install.sh` signs with your first "Apple Development" identity (or `POCKET_DECK_LOCAL_IDENTITY`), so the Accessibility permission survives reinstalls. Without one it signs ad hoc, and macOS treats each build as a new app.
-
-Pocket Deck lives in the menu bar. On first launch, choose what this Mac is:
-
-- **This Mac has the Stream Deck.** Plugins run here, with the Stream Deck app's Node. The panel rests while the deck is plugged in, so plugins don't run twice, and comes alive two seconds after you unplug it.
-- **Connect to my Stream Deck Mac.** This Mac only shows the other Mac's panel: it needs no plugins, Stream Deck app or Node.
+`install.sh` signs with your first "Apple Development" identity (or `POCKET_DECK_LOCAL_IDENTITY`), with the hardened runtime a release uses, so the Accessibility permission survives reinstalls. Without one it signs ad hoc, and macOS treats each build as a new app.
 
 ### Pairing a Mac
 
