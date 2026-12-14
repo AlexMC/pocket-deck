@@ -12,12 +12,14 @@ final class WebPlugins {
 
     private var plugins: [String: WebPlugin] = [:]
 
+    private static let parkedOrigin = CGPoint(x: -20_000, y: -20_000)
+
     /// Holds every plugin's web view, ordered in but far off screen. WebKit treats a web view outside a visible
     /// window as a hidden page and throttles it (1 s timers drift, 100 ms ones run at half rate); in an ordered
     /// window with occlusion detection off it counts as visible and runs at full rate.
     private lazy var window: NSWindow = {
-        let window = NSWindow(
-            contentRect: CGRect(x: -20_000, y: -20_000, width: 256, height: 256),
+        let window = OffscreenWindow(
+            contentRect: CGRect(origin: Self.parkedOrigin, size: CGSize(width: 256, height: 256)),
             styleMask: .borderless,
             backing: .buffered,
             defer: false
@@ -25,10 +27,22 @@ final class WebPlugins {
         window.isReleasedWhenClosed = false
         window.ignoresMouseEvents = true
         window.hasShadow = false
+        // Clear, with web views that draw no background, so it shows nothing should it ever land on a screen.
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.isExcludedFromWindowsMenu = true
         window.sharingType = .none
         // On every Space, so switching Spaces never orders it out; never in Mission Control or ⌘` cycling.
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        // When the displays change (a display or Sidecar connects or disconnects), macOS moves a window that is
+        // entirely off every screen back onto one, where it sat behind other windows as a 256 pt square.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak window] _ in
+            MainActor.assumeIsolated { window?.setFrameOrigin(Self.parkedOrigin) }
+        }
         return window
     }()
 
@@ -110,6 +124,11 @@ final class WebPlugins {
     }
 }
 
+/// Stays where it's put: AppKit would otherwise constrain a window that's entirely off screen back onto one.
+private final class OffscreenWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
 /// One plugin's hidden page.
 @MainActor
 private final class WebPlugin: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -147,6 +166,9 @@ private final class WebPlugin: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
         ))
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        // Pages without a background of their own would paint white; the host window must show nothing.
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.underPageBackgroundColor = .clear
         // Visible as long as its window is ordered in, although that window is off screen (see WebPlugins.window).
         Self.setPrivate(webView, "windowOcclusionDetectionEnabled", false)
         // Debuggable from Safari's Develop menu, like Stream Deck's remote debugging port.
