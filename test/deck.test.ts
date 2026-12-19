@@ -35,6 +35,8 @@ const commands: SystemCommand[] = [];
 const volumeChanges: (number | "mute")[] = [];
 /** The global settings the Stream Deck app keeps, by plugin: the keychain, faked. */
 const streamDeckGlobals: Record<string, JsonObject> = {};
+/** Each plugin whose global settings the deck asked the keychain for: each one may be a question to the user. */
+const keychainReads: string[] = [];
 /** What the deck asked the app's web views to do: the fake app below runs each page as the fixture plugin. */
 const webStarts: WebPluginStart[] = [];
 const webStops: string[] = [];
@@ -154,7 +156,10 @@ const executor: Executor = {
     volumeChanges.push("mute");
     changed();
   },
-  streamDeckGlobalSettings: async (plugin) => streamDeckGlobals[plugin]
+  streamDeckGlobalSettings: async (plugin) => {
+    keychainReads.push(plugin);
+    return streamDeckGlobals[plugin];
+  }
 };
 
 let snapshot: Snapshot;
@@ -577,7 +582,7 @@ test("follows edits to a Stream Deck profile: unchanged actions carry on, edited
   fourStore.flush();
 });
 
-test("gives a plugin the Stream Deck app's global settings, and its own while they're newer", TIMEOUT, async () => {
+test("gives a plugin the Stream Deck app's global settings once, then its own, asking the keychain once", TIMEOUT, async () => {
   const FIVE = "55555555-5555-4555-8555-555555555555";
   const PAGE = "dddddddd-0000-4000-8000-000000000001";
   const profilesDir = join(root, "profiles-five");
@@ -604,20 +609,28 @@ test("gives a plugin the Stream Deck app's global settings, and its own while th
     five.key(index, false);
   };
 
-  // Nothing of its own in Pocket Deck: the Stream Deck app's (an API key entered there).
+  const reads = () => keychainReads.filter((plugin) => plugin === UUID).length;
+  const readsBefore = reads();
+
+  // Nothing of its own in Pocket Deck: the Stream Deck app's (an API key entered there), kept as its own.
   press(0);
   await until(() => globals().length === 1, "the Stream Deck app's global settings");
   assert.deepEqual(globals()[0], { apiKey: "theirs" });
-  // Saved in Pocket Deck: its own.
+  assert.deepEqual(fiveStore.globalSettings(UUID), { apiKey: "theirs" });
+  // Asked again: the kept copy, with no second question to the user.
+  press(0);
+  await until(() => globals().length === 2, "the kept global settings");
+  assert.deepEqual(globals()[1], { apiKey: "theirs" });
+  assert.equal(reads() - readsBefore, 1);
+  // Saved in Pocket Deck: its own, and a later change in the Stream Deck app doesn't replace them.
   press(1);
-  await until(() => globals().length === 2, "its own global settings");
-  assert.deepEqual(globals()[1], { apiKey: "mine" });
-  // Changed in the Stream Deck app since: the Stream Deck app's again, and Pocket Deck's are dropped.
+  await until(() => globals().length === 3, "its own global settings");
+  assert.deepEqual(globals()[2], { apiKey: "mine" });
   streamDeckGlobals[UUID] = { apiKey: "changed" };
   press(0);
-  await until(() => globals().length === 3, "the changed global settings");
-  assert.deepEqual(globals()[2], { apiKey: "changed" });
-  assert.equal(fiveStore.globalSettings(UUID), undefined);
+  await until(() => globals().length === 4, "its own global settings again");
+  assert.deepEqual(globals()[3], { apiKey: "mine" });
+  assert.equal(reads() - readsBefore, 1);
   delete streamDeckGlobals[UUID];
   await five.close();
   fiveStore.flush();

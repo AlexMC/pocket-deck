@@ -410,28 +410,21 @@ export class Deck {
   }
 
   /**
-   * A plugin's global settings: Pocket Deck's own while they're newer than the Stream Deck app's (where an API key
-   * entered in the Stream Deck app lives), else the Stream Deck app's. Once the Stream Deck app's change, they win
-   * and Pocket Deck's are dropped, as for an action's settings. Pocket Deck's kept before it noted what they were
-   * made from are taken as made from the Stream Deck app's as they are now.
+   * A plugin's global settings: Pocket Deck's own once it has any. Until then, the Stream Deck app's (an API key or
+   * account set up there), kept as Pocket Deck's own once read. They're in the keychain, and macOS asks the user
+   * before each read unless told "Always Allow", which would let any program read them; read once, a plain "Allow"
+   * is enough, and the plugin asking again (Spotify does hourly) asks nobody. A change made later in the Stream
+   * Deck app doesn't reach Pocket Deck.
    */
   private async globalSettingsFor(plugin: string): Promise<JsonObject> {
-    const theirs = await this.options.executor.streamDeckGlobalSettings(plugin);
     const own = this.store.globalSettings(plugin);
-    if (!own) return theirs ?? {};
-    const base = this.store.globalBase(plugin);
-    const now = fingerprint(theirs ?? null);
-    if (base === undefined) this.store.setGlobalSettings(plugin, own, now);
-    else if (base !== now) {
-      this.store.forgetGlobalSettings(plugin);
-      return theirs ?? {};
-    }
-    return own;
-  }
-
-  private async globalSettingsSent(plugin: string, settings: JsonObject): Promise<void> {
+    if (own) return own;
     const theirs = await this.options.executor.streamDeckGlobalSettings(plugin);
-    this.store.setGlobalSettings(plugin, settings, fingerprint(theirs ?? null));
+    // The plugin may have saved its own while macOS waited for the user.
+    const saved = this.store.globalSettings(plugin);
+    if (saved) return saved;
+    if (theirs) this.store.setGlobalSettings(plugin, theirs);
+    return theirs ?? {};
   }
 
   /** Opens the WebSocket the plugins connect to. */
@@ -784,7 +777,7 @@ export class Deck {
         if (instance) this.sendAction(instance, "didReceiveResources", this.payload(instance), id);
         return;
       case "setGlobalSettings":
-        if (payload) void this.globalSettingsSent(run.plugin.uuid, payload);
+        if (payload) this.store.setGlobalSettings(run.plugin.uuid, payload);
         return;
       case "getGlobalSettings":
         void this.globalSettingsFor(run.plugin.uuid).then((settings) =>

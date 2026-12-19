@@ -49,7 +49,7 @@ What runs:
 - **Built-in actions:** Website, Open, Open Application, Hotkey, Hotkey Switch, Text, Multimedia keys and dials (volume, brightness, player), Next/Previous/Go to Page, Page Indicator, Switch Profile, Multi Action with delays, and Sleep. Others (folders, soundboard, timer…) are drawn but do nothing.
 - Hotkey, Text and the media keys type on the Mac with the deck, so they need Pocket Deck in **System Settings → Privacy & Security → Accessibility**; macOS asks on first use. The volume keys and dial don't.
 
-Pocket Deck keeps its own action settings until you change that action in the Stream Deck app; then the Stream Deck app's win. A plugin's global settings (an API key, an account) start as those in the Stream Deck app, read from your login keychain: choose **Always Allow** when macOS asks.
+Pocket Deck keeps its own action settings until you change that action in the Stream Deck app; then the Stream Deck app's win. A plugin's global settings (an API key, an account) start as those in the Stream Deck app, read once from your login keychain: **Allow** is enough when macOS asks, and Pocket Deck keeps its own copy from then on. A later change to them in the Stream Deck app doesn't reach Pocket Deck.
 
 ## Use
 

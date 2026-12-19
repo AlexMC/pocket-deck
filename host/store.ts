@@ -36,8 +36,6 @@ export type ActionOrigin = { action: string; base: string };
 
 type State = {
   global: Record<string, JsonObject>;
-  /** For each plugin's own global settings, a fingerprint of the Stream Deck app's when Pocket Deck's were made. */
-  globalBases: Record<string, string>;
   actions: Record<string, JsonObject>;
   origins: Record<string, ActionOrigin>;
   profile: string | null;
@@ -61,20 +59,8 @@ export class Store {
     return this.state.global[plugin];
   }
 
-  /** Absent for settings kept before Pocket Deck noted what they were made from. */
-  globalBase(plugin: string): string | undefined {
-    return this.state.globalBases[plugin];
-  }
-
-  setGlobalSettings(plugin: string, settings: JsonObject, base: string): void {
+  setGlobalSettings(plugin: string, settings: JsonObject): void {
     this.state.global[plugin] = settings;
-    this.state.globalBases[plugin] = base;
-    this.save();
-  }
-
-  forgetGlobalSettings(plugin: string): void {
-    delete this.state.global[plugin];
-    delete this.state.globalBases[plugin];
     this.save();
   }
 
@@ -140,9 +126,6 @@ function parseState(value: unknown): State {
   const paired = Array.isArray(state.paired) ? state.paired.filter(isObject) : [];
   return {
     global: objectMap(state.global),
-    globalBases: Object.fromEntries(
-      Object.entries(isObject(state.globalBases) ? state.globalBases : {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")
-    ),
     actions: objectMap(state.actions),
     origins: Object.fromEntries(
       Object.entries(objectMap(state.origins)).flatMap(([context, origin]): [string, ActionOrigin][] => {
