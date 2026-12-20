@@ -246,6 +246,11 @@ let socket: WebSocket | null = null;
 let offline: "connecting" | "unreachable" | "unauthorized" | null = "connecting";
 let failures = 0;
 let lastAttention = "";
+/** When the host was last heard from: it sends at least every 10 s, so a longer silence is a dead connection. */
+let lastHeard = 0;
+/** Whether this connection's host sends "alive": an older station doesn't, and its quiet is no sign of a dead link. */
+let beating = false;
+const SILENCE_MS = 30_000;
 
 function connect(): void {
   const url = new URL(config.socket);
@@ -255,30 +260,50 @@ function connect(): void {
   current.onopen = () => {
     failures = 0;
     offline = null;
+    lastHeard = Date.now();
+    beating = false;
     render();
   };
   current.onmessage = (event) => {
+    lastHeard = Date.now();
     const message: unknown = JSON.parse(String(event.data));
     if (isHostMessage(message)) receive(message);
   };
-  current.onclose = (event) => {
-    if (socket !== current) return;
-    releaseEverything();
-    if (event.code === UNAUTHORIZED) {
-      offline = "unauthorized";
-      native({ type: "unauthorized" });
-      render();
-      return;
-    }
-    failures += 1;
-    offline = failures > 1 ? "unreachable" : "connecting";
-    render();
-    setTimeout(connect, Math.min(1000 * failures, 5000));
-  };
+  current.onclose = (event) => disconnected(current, event.code);
 }
 
+/** Shows why the panel is offline and, unless the station refused this Mac, connects again. */
+function disconnected(current: WebSocket, code: number): void {
+  if (socket !== current) return;
+  socket = null;
+  releaseEverything();
+  if (code === UNAUTHORIZED) {
+    offline = "unauthorized";
+    native({ type: "unauthorized" });
+    render();
+    return;
+  }
+  failures += 1;
+  offline = failures > 1 ? "unreachable" : "connecting";
+  render();
+  setTimeout(connect, Math.min(1000 * failures, 5000));
+}
+
+// A connection whose other end vanished (this Mac or the station slept, or changed network) can stay open with
+// nothing arriving, and showed stale keys until a press failed on it. Date.now() also counts time asleep, so this
+// catches it within seconds of waking. close() alone may wait for a reply that never comes: reconnect now.
+setInterval(() => {
+  if (!beating || socket?.readyState !== WebSocket.OPEN || Date.now() - lastHeard <= SILENCE_MS) return;
+  const dead = socket;
+  dead.close();
+  disconnected(dead, 1006);
+}, 5000);
+
 function isHostMessage(value: unknown): value is HostMessage {
-  return isObject(value) && (value.type === "snapshot" || value.type === "key" || value.type === "dial" || value.type === "flash");
+  return (
+    isObject(value) &&
+    (value.type === "snapshot" || value.type === "key" || value.type === "dial" || value.type === "flash" || value.type === "alive")
+  );
 }
 
 function send(message: UiMessage): void {
@@ -286,6 +311,10 @@ function send(message: UiMessage): void {
 }
 
 function receive(message: HostMessage): void {
+  if (message.type === "alive") {
+    beating = true;
+    return;
+  }
   if (message.type === "snapshot") {
     snapshot = message.snapshot;
     const attention = JSON.stringify(snapshot.attention);

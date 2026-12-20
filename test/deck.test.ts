@@ -297,7 +297,7 @@ before(async () => {
     if (message.type === "snapshot") snapshot = message.snapshot;
     else if (message.type === "key") snapshot.keys[message.index] = message.key;
     else if (message.type === "dial") snapshot.dials[message.index] = message.dial;
-    else flashes.push(message);
+    else if (message.type === "flash") flashes.push(message);
     changed();
   });
   await deck.listen();

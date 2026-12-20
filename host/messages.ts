@@ -115,7 +115,10 @@ export type HostMessage =
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "key"; index: number; key: KeyView }
   | { type: "dial"; index: number; dial: DialView }
-  | { type: "flash"; target: "key" | "dial"; index: number; kind: "alert" | "ok" };
+  | { type: "flash"; target: "key" | "dial"; index: number; kind: "alert" | "ok" }
+  // Sent every few seconds, so a panel can tell a quiet deck from a connection that died without closing
+  // (the other Mac slept or changed network), which otherwise looks open forever.
+  | { type: "alive" };
 
 export type UiMessage =
   | { type: "key"; index: number; down: boolean }

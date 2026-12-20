@@ -9,11 +9,15 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Deck } from "./deck.ts";
 import { isObject, numberField, parseJson, stringField } from "./guards.ts";
-import { DIAL_COUNT, KEY_COUNT, UNAUTHORIZED, type UiMessage } from "./messages.ts";
+import { DIAL_COUNT, KEY_COUNT, UNAUTHORIZED, type HostMessage, type UiMessage } from "./messages.ts";
 import type { Pairing } from "./pairing.ts";
 
 export const DEFAULT_PORT = 47821;
 const RESCAN_MS = 30_000;
+const HEARTBEAT_MS = 10_000;
+/** Pings a panel may leave unanswered before its connection counts as dead and is dropped. */
+const MISSED_PONGS = 3;
+const ALIVE = JSON.stringify({ type: "alive" } satisfies HostMessage);
 const MAX_BODY = 4096;
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -32,6 +36,8 @@ type Options = {
   onPaired: (name: string) => void;
   /** Starts pairing, as the menu's Pair a Mac… does, and returns what to type on the other Mac. */
   startPairing: () => Promise<object>;
+  /** How often panels hear from the host and get pinged; tests shorten it. */
+  heartbeatMs?: number;
 };
 
 export class PanelServer {
@@ -39,8 +45,11 @@ export class PanelServer {
   private readonly servers = new Map<string, Server>();
   private readonly sockets = new WebSocketServer({ noServer: true });
   private readonly remote = new Set<WebSocket>();
+  /** Every attached panel, with how many pings in a row it has left unanswered. */
+  private readonly panels = new Map<WebSocket, number>();
   private readonly options: Options;
   private rescan: NodeJS.Timeout | undefined;
+  private heartbeat: NodeJS.Timeout | undefined;
 
   constructor(options: Options) {
     this.options = options;
@@ -51,6 +60,8 @@ export class PanelServer {
     await this.scan();
     this.rescan = setInterval(() => void this.scan(), RESCAN_MS);
     this.rescan.unref();
+    this.heartbeat = setInterval(() => this.beat(), this.options.heartbeatMs ?? HEARTBEAT_MS);
+    this.heartbeat.unref();
   }
 
   /** Disconnects every paired Mac's panel, after their tokens were revoked. */
@@ -60,8 +71,26 @@ export class PanelServer {
 
   close(): void {
     clearInterval(this.rescan);
+    clearInterval(this.heartbeat);
     for (const socket of this.sockets.clients) socket.close();
     for (const server of this.servers.values()) server.close();
+  }
+
+  /**
+   * Tells every panel the host is alive, and drops a panel that stopped answering pings. A connection to a Mac
+   * that slept or left the network can stay open on both ends with nothing flowing: the panel watches for the
+   * "alive" message to notice, and the ping lets this side close it too, so the paired-Mac count stays true.
+   */
+  private beat(): void {
+    for (const [ws, missed] of this.panels) {
+      if (missed >= MISSED_PONGS) {
+        ws.terminate();
+        continue;
+      }
+      this.panels.set(ws, missed + 1);
+      ws.ping();
+      ws.send(ALIVE);
+    }
   }
 
   /** Follows Tailscale coming up, going down, or changing address. */
@@ -162,6 +191,8 @@ export class PanelServer {
   private attach(ws: WebSocket, name: string, remote: boolean): void {
     const { deck, log } = this.options;
     log(`Panel connected: ${name}`);
+    this.panels.set(ws, 0);
+    ws.on("pong", () => this.panels.set(ws, 0));
     ws.send(JSON.stringify({ type: "snapshot", snapshot: deck.snapshot() }));
     const unsubscribe = deck.subscribe((message) => ws.send(JSON.stringify(message)));
     ws.on("message", (data) => {
@@ -173,6 +204,7 @@ export class PanelServer {
       this.options.onRemotePanels(this.remote.size);
     }
     ws.on("close", () => {
+      this.panels.delete(ws);
       unsubscribe();
       log(`Panel disconnected: ${name}`);
       if (this.remote.delete(ws)) this.options.onRemotePanels(this.remote.size);
