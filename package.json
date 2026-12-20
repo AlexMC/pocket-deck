@@ -1,6 +1,6 @@
 {
   "name": "pocket-deck",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "A floating Stream Deck+ for your Mac: runs your Stream Deck plugins while the hardware isn't connected.",
   "license": "MIT",
